@@ -1,3 +1,4 @@
 [build]
   command = "chmod +x ./node_modules/.bin/* 2>/dev/null || true; npx tsc && vite build"
   publish = "dist"
+# build with VITE_MAP_API_KEY
