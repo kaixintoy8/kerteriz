@@ -1,64 +1,41 @@
-import type { GpsPoint } from "../../domain/models/walkingModel";
+import type { GpsPoint } from "../../domain/models/walkingModel"; // GPS nokta modelini alır
 
-export interface MatchedRoadSegment {
+export interface MatchedRoadSegment { // Eşleşen yol parçasının veri yapısını tanımlar
   roadSegmentId: string;
   roadName?: string;
 }
 
-interface NominatimAddress {
-  road?: string;
-  pedestrian?: string;
-  footway?: string;
-  path?: string;
-  cycleway?: string;
-  street?: string;
-  residential?: string;
-}
-
-interface NominatimReverseResponse {
-  address?: NominatimAddress;
-}
-
-interface BackendRoadMatchResponse {
+interface BackendRoadMatchResponse { // Backend yol eşleştirme yanıt tipini tanımlar
   matches?: Array<{
     roadSegmentId: string;
     roadName?: string;
   }>;
 }
 
-const cachedRoadsByKey: Record<string, MatchedRoadSegment | null> = {};
-
-function buildCacheKey(latitude: number, longitude: number): string {
-  return `${latitude.toFixed(4)}_${longitude.toFixed(4)}`;
-}
-
-function normalizeRoadSegmentId(roadName: string): string {
-  const slug = roadName
-    .toLocaleLowerCase("tr-TR")
-    .replace(/ğ/g, "g")
-    .replace(/ü/g, "u")
-    .replace(/ş/g, "s")
-    .replace(/ı/g, "i")
-    .replace(/ö/g, "o")
-    .replace(/ç/g, "c")
-    .replace(/[^a-z0-9]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-
-  return `road_${slug || "unnamed"}`;
-}
-
-function getApiBaseUrl(): string | null {
+function getApiBaseUrl(): string | null { // Ortam değişkeninden API taban adresini okur
   const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
   if (!raw) return null;
   return raw.replace(/\/+$/, "");
 }
 
-async function matchPointsViaBackend(
-  baseUrl: string,
+export async function matchPointToRoad(_point: GpsPoint): Promise<MatchedRoadSegment | null> { // Tarayıcı CORS engeline takılmadan tekil nokta eşleştirmesini güvenli döndürür
+  return null;
+}
+
+export async function extractCrossedRoadsFromPoints( // GPS noktaları için varsa backend'e sorar, hata veya CORS durumunda sessizce boş dizi döner
   points: GpsPoint[]
-): Promise<MatchedRoadSegment[] | null> {
+): Promise<MatchedRoadSegment[]> {
+  if (points.length === 0) {
+    return [];
+  }
+
+  const apiBaseUrl = getApiBaseUrl();
+  if (!apiBaseUrl) {
+    return [];
+  }
+
   try {
-    const response = await fetch(`${baseUrl}/api/roads/match-points`, {
+    const response = await fetch(`${apiBaseUrl}/api/roads/match-points`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -77,106 +54,21 @@ async function matchPointsViaBackend(
     });
 
     if (!response.ok) {
-      return null;
+      return [];
     }
 
     const data = (await response.json()) as BackendRoadMatchResponse;
     if (!Array.isArray(data.matches)) {
-      return null;
+      return [];
     }
 
-    const matches: MatchedRoadSegment[] = [];
-    for (const m of data.matches) {
-      if (!m.roadSegmentId) continue;
-      const cleanName = m.roadName?.trim();
-      matches.push({
-        roadSegmentId: m.roadSegmentId,
-        roadName: cleanName || undefined,
-      });
-    }
-
-    return matches;
+    return data.matches
+      .filter((m) => Boolean(m.roadSegmentId))
+      .map((m) => ({
+        roadSegmentId: m.roadSegmentId.trim(),
+        roadName: m.roadName?.trim() || undefined,
+      }));
   } catch {
-    return null;
-  }
-}
-
-export async function matchPointToRoad(point: GpsPoint): Promise<MatchedRoadSegment | null> {
-  const cacheKey = buildCacheKey(point.latitude, point.longitude);
-  if (Object.prototype.hasOwnProperty.call(cachedRoadsByKey, cacheKey)) {
-    return cachedRoadsByKey[cacheKey];
-  }
-
-  try {
-    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
-      point.latitude
-    )}&lon=${encodeURIComponent(point.longitude)}&zoom=17&addressdetails=1`;
-
-    const response = await fetch(url, {
-      headers: {
-        Accept: "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      cachedRoadsByKey[cacheKey] = null;
-      return null;
-    }
-
-    const data = (await response.json()) as NominatimReverseResponse;
-    const addr = data.address;
-
-    const roadName =
-      addr?.road ??
-      addr?.pedestrian ??
-      addr?.footway ??
-      addr?.path ??
-      addr?.cycleway ??
-      addr?.street ??
-      addr?.residential;
-
-    if (!roadName || !roadName.trim()) {
-      cachedRoadsByKey[cacheKey] = null;
-      return null;
-    }
-
-    const cleanName = roadName.trim();
-    const matched: MatchedRoadSegment = {
-      roadSegmentId: normalizeRoadSegmentId(cleanName),
-      roadName: cleanName,
-    };
-
-    cachedRoadsByKey[cacheKey] = matched;
-    return matched;
-  } catch {
-    cachedRoadsByKey[cacheKey] = null;
-    return null;
-  }
-}
-
-export async function extractCrossedRoadsFromPoints(
-  points: GpsPoint[]
-): Promise<MatchedRoadSegment[]> {
-  if (points.length === 0) {
     return [];
   }
-
-  const apiBaseUrl = getApiBaseUrl();
-  if (apiBaseUrl) {
-    const backendMatches = await matchPointsViaBackend(apiBaseUrl, points);
-    if (backendMatches && backendMatches.length > 0) {
-      return backendMatches;
-    }
-  }
-
-  const results: MatchedRoadSegment[] = [];
-
-  for (const point of points) {
-    const matched = await matchPointToRoad(point);
-    if (matched) {
-      results.push(matched);
-    }
-  }
-
-  return results;
 }

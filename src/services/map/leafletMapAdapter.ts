@@ -6,6 +6,8 @@ export interface RoutePolylineInput {
   id: string;
   points: GpsPoint[];
   color: string;
+  roadSegmentIds?: string[];
+  label?: string;
 }
 
 export interface CurrentLocationMarkerInput {
@@ -16,41 +18,93 @@ export interface CurrentLocationMarkerInput {
 
 export class LeafletMapAdapter {
   private map: L.Map;
+  private tileLayer: L.GridLayer;
   private routeLayerGroup: L.LayerGroup;
   private locationLayerGroup: L.LayerGroup;
+  private resizeObserver: ResizeObserver | null = null;
+  private onRouteSelect?: (route: RoutePolylineInput) => void;
 
-  constructor(container: HTMLElement, center: [number, number] = [40.7654, 29.9408], zoom = 15) {
+  constructor(
+    container: HTMLElement,
+    center: [number, number] = [40.7654, 29.9408],
+    zoom = 15,
+    onRouteSelect?: (route: RoutePolylineInput) => void
+  ) {
+    this.onRouteSelect = onRouteSelect;
+
     this.map = L.map(container, {
       center,
       zoom,
       zoomControl: true,
+      fadeAnimation: false,
+      zoomAnimation: false,
+      markerZoomAnimation: false,
     });
 
-    const apiKey = (import.meta.env.VITE_MAP_API_KEY as string | undefined)?.trim();
+    const mapApiKey = (import.meta.env.VITE_MAP_API_KEY as string | undefined)?.trim();
 
-    if (apiKey && apiKey !== "BURAYA_API_KEY_YAZ") {
-      L.tileLayer(
-        `https://api.maptiler.com/maps/dataviz-light/256/{z}/{x}/{y}.png?key=${encodeURIComponent(apiKey)}`,
-        {
-          attribution: "&copy; MapTiler &copy; OpenStreetMap contributors",
-          tileSize: 256,
-          maxZoom: 20,
-        }
-      ).addTo(this.map);
-    } else {
-      L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-        attribution: "&copy; OpenStreetMap contributors",
-        maxZoom: 19,
-      }).addTo(this.map);
-    }
+    const TileGridLayer = L.GridLayer.extend({
+      createTile(coords: L.Coords) {
+        const img = document.createElement("img");
+        img.alt = "";
+        img.decoding = "async";
+        img.loading = "eager";
+        img.referrerPolicy = "no-referrer";
+        img.style.width = "256px";
+        img.style.height = "256px";
+        img.style.display = "block";
+        img.src = mapApiKey
+          ? `https://api.maptiler.com/maps/dataviz-light/256/${coords.z}/${coords.x}/${coords.y}.png?key=${encodeURIComponent(mapApiKey)}`
+          : `https://tile.openstreetmap.org/${coords.z}/${coords.x}/${coords.y}.png`;
+        return img;
+      },
+    });
+
+    this.tileLayer = new (TileGridLayer as unknown as {
+      new (options?: L.GridLayerOptions): L.GridLayer;
+    })({
+      tileSize: 256,
+      maxZoom: 19,
+      updateWhenIdle: false,
+      keepBuffer: 2,
+    });
+
+    this.tileLayer.addTo(this.map);
 
     this.routeLayerGroup = L.layerGroup().addTo(this.map);
     this.locationLayerGroup = L.layerGroup().addTo(this.map);
+
+    const refresh = () => {
+      if (container.clientWidth > 0 && container.clientHeight > 0) {
+        this.map.invalidateSize({ animate: false });
+        this.tileLayer.redraw();
+      }
+    };
+
+    this.resizeObserver = new ResizeObserver(refresh);
+    this.resizeObserver.observe(container);
+
+    requestAnimationFrame(() => {
+      refresh();
+      window.setTimeout(refresh, 150);
+      window.setTimeout(refresh, 500);
+    });
+  }
+
+  public setOnRouteSelect(handler?: (route: RoutePolylineInput) => void): void {
+    this.onRouteSelect = handler;
+  }
+
+  public refreshSize(): void {
+    this.map.invalidateSize({ animate: false });
+    this.tileLayer.redraw();
   }
 
   public renderCurrentLocation(location: CurrentLocationMarkerInput | null, shouldCenter = false): void {
     this.locationLayerGroup.clearLayers();
     if (!location) return;
+
+    this.map.invalidateSize({ animate: false });
 
     if (location.accuracyMeters && location.accuracyMeters > 0) {
       L.circle([location.latitude, location.longitude], {
@@ -60,6 +114,7 @@ export class LeafletMapAdapter {
         opacity: 0.35,
         fillColor: "#3287E8",
         fillOpacity: 0.1,
+        interactive: false,
       }).addTo(this.locationLayerGroup);
     }
 
@@ -69,13 +124,12 @@ export class LeafletMapAdapter {
       weight: 2.5,
       fillColor: "#3287E8",
       fillOpacity: 1,
-    })
-      .bindTooltip("Senin konumun")
-      .addTo(this.locationLayerGroup);
+      interactive: false,
+    }).addTo(this.locationLayerGroup);
 
     if (shouldCenter) {
       this.map.setView([location.latitude, location.longitude], Math.max(this.map.getZoom(), 15), {
-        animate: true,
+        animate: false,
       });
     }
   }
@@ -87,19 +141,34 @@ export class LeafletMapAdapter {
       if (route.points.length < 2) continue;
 
       const latLngs: L.LatLngExpression[] = route.points.map((p) => [p.latitude, p.longitude]);
-      L.polyline(latLngs, {
+      const polyline = L.polyline(latLngs, {
         color: route.color,
-        weight: 5,
+        weight: 8,
         opacity: 0.92,
-      }).addTo(this.routeLayerGroup);
+        interactive: true,
+      });
+
+      if (route.label) {
+        polyline.bindTooltip(`${route.label} (detay için tıkla)`);
+      }
+
+      polyline.on("click", (e: L.LeafletMouseEvent) => {
+        L.DomEvent.stopPropagation(e);
+        this.onRouteSelect?.(route);
+      });
+
+      polyline.addTo(this.routeLayerGroup);
+      polyline.bringToFront();
     }
 
     if (focusLastPoint) {
-      this.map.panTo([focusLastPoint.latitude, focusLastPoint.longitude], { animate: true });
+      this.map.panTo([focusLastPoint.latitude, focusLastPoint.longitude], { animate: false });
     }
   }
 
   public destroy(): void {
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.map.remove();
   }
 }

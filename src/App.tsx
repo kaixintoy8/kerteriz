@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { GpsPoint, RoadSegmentVisit, WalkingSession } from "./domain/models/walkingModel";
 import { calculateTotalWalkingDistanceMeters, filterGpsPoints } from "./domain/rules/gpsRules";
 import { getRoadVisualState } from "./domain/rules/roadRules";
+import { createBackendPushHandler, processSyncQueue } from "./services/sync/syncQueueService";
 import {
   finishWalkingSession,
   mergeSessionRoadVisits,
@@ -11,6 +12,8 @@ import {
   type ColoredRoadSegment,
 } from "./domain/usecases/walkingSessionUseCases";
 import {
+  clearLegacySharedLocalState,
+  createEmptyLocalState,
   enqueueSyncItem,
   loadLocalState,
   saveLocalState,
@@ -23,41 +26,256 @@ import {
   type RoutePolylineInput,
 } from "./services/map/leafletMapAdapter";
 import { extractCrossedRoadsFromPoints } from "./services/map/roadMatcherService";
-import { processSyncQueue } from "./services/sync/syncQueueService";
+import { snapRoutePointsToRoads } from "./services/map/routeGeometryService";
+import {
+  getStoredAuthSession,
+  logoutUser,
+  type AuthUserSession,
+} from "./services/auth/authService";
+import { AuthScreen } from "./presentation/components/AuthScreen";
+
+type WalkDirection = "left" | "right";
+
+interface BackendSessionsResponse {
+  ok?: boolean;
+  sessions?: WalkingSession[];
+  roadVisits?: RoadSegmentVisit[];
+}
 
 function formatDuration(totalSeconds: number): string {
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
+  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safeSeconds / 60);
+  const secs = safeSeconds % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+function formatDateTime(isoString?: string): string {
+  if (!isoString) return "-";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+  return date.toLocaleString("tr-TR", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function getDirectionalStepConfig(direction: WalkDirection): {
+  dLat: number;
+  dLon: number;
+  roadSegmentId: string;
+  roadName: string;
+} {
+  if (direction === "left") {
+    return {
+      dLat: -0.00004,
+      dLon: -0.00022,
+      roadSegmentId: "road_bati_sahil_hatti",
+      roadName: "Batı Sahil Yolu",
+    };
+  }
+  return {
+    dLat: 0.00004,
+    dLon: 0.00022,
+    roadSegmentId: "road_dogu_carsi_hatti",
+    roadName: "Doğu Çarşı Caddesi",
+  };
 }
 
 export function App() {
-  const [localState, setLocalState] = useState<KerterizLocalState>(() => loadLocalState());
+  const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
+  const [userSession, setUserSession] = useState<AuthUserSession | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [localState, setLocalState] = useState<KerterizLocalState>(() => createEmptyLocalState());
   const [activeSession, setActiveSession] = useState<WalkingSession | null>(null);
   const [rawPoints, setRawPoints] = useState<GpsPoint[]>([]);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [currentLocation, setCurrentLocation] = useState<CurrentLocationMarkerInput | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("Konumun kontrol ediliyor...");
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [snappedRoutesById, setSnappedRoutesById] = useState<Record<string, GpsPoint[]>>({});
+
+  useEffect(() => {
+    let cancelled = false;
+    async function runSnap() {
+      const entries = await Promise.all(
+        localState.sessions.map(async (session) => {
+          const pts = snappedRoutesById[session.id] ?? localState.pointsBySessionId[session.id] ?? [];
+          if (pts.length < 2) return [session.id, pts] as const;
+          const snapped = await snapRoutePointsToRoads(pts);
+          return [session.id, snapped] as const;
+        })
+      );
+      if (cancelled) return;
+      const nextMap: Record<string, GpsPoint[]> = {};
+      for (const [id, pts] of entries) {
+        nextMap[id] = pts;
+      }
+      setSnappedRoutesById(nextMap);
+    }
+    void runSnap();
+    return () => {
+      cancelled = true;
+    };
+  }, [localState.sessions, localState.pointsBySessionId]);
+
+  const [sessionCrossedRoads, setSessionCrossedRoads] = useState<
+    Array<{ roadSegmentId: string; roadName?: string }>
+  >([]);
 
   const stopWatchRef = useRef<(() => void) | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapAdapterRef = useRef<LeafletMapAdapter | null>(null);
 
-  useEffect(() => {
-    saveLocalState(localState);
-  }, [localState]);
+  const accumulatedMsRef = useRef<number>(0);
+  const activeSegmentStartMsRef = useRef<number | null>(null);
+
+  function computeTotalElapsedSeconds(nowMs: number = Date.now()): number {
+    const runningMs =
+      activeSession?.status === "active" && activeSegmentStartMsRef.current !== null
+        ? Math.max(0, nowMs - activeSegmentStartMsRef.current)
+        : 0;
+    return Math.floor((accumulatedMsRef.current + runningMs) / 1000);
+  }
+
+  function resetTimingRefs() {
+    accumulatedMsRef.current = 0;
+    activeSegmentStartMsRef.current = null;
+    setElapsedSeconds(0);
+  }
+
+  async function hydrateFromBackend(session: AuthUserSession, baseLocal: KerterizLocalState) {
+    const rawBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+    if (!rawBase) return;
+    const baseUrl = rawBase.replace(/\/+$/, "");
+
+    try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (session.token) {
+        headers.Authorization = `Bearer ${session.token}`;
+      }
+
+      const res = await fetch(
+        `${baseUrl}/api/sessions?userId=${encodeURIComponent(session.userId)}`,
+        { headers }
+      );
+      if (!res.ok) return;
+
+      const data = (await res.json()) as BackendSessionsResponse;
+      if (!data.ok) return;
+
+      setLocalState((prev) => {
+        const current = prev.sessions.length > 0 ? prev : baseLocal;
+        const dbSessions = Array.isArray(data.sessions) ? data.sessions : [];
+        const dbRoads = Array.isArray(data.roadVisits) ? data.roadVisits : [];
+
+        // Yerel (henüz sync olmamış veya noktaları olan) oturumlarla DB oturumlarını birleştir
+        const sessionById = new Map<string, WalkingSession>();
+        for (const s of dbSessions) {
+          sessionById.set(s.id, { ...s, synced: true });
+        }
+        for (const localS of current.sessions) {
+          const existing = sessionById.get(localS.id);
+          if (!existing) {
+            sessionById.set(localS.id, localS);
+          } else if (!localS.synced && current.syncQueue.some((q) => q.entityId === localS.id)) {
+            sessionById.set(localS.id, localS);
+          }
+        }
+
+        const mergedSessions = Array.from(sessionById.values()).sort((a, b) =>
+          b.startedAt.localeCompare(a.startedAt)
+        );
+
+        // Yol ziyaretlerinde DB'deki session_count değerini önceliklendir
+        const roadMap = new Map<string, RoadSegmentVisit>();
+        for (const localR of current.roadVisits) {
+          roadMap.set(localR.roadSegmentId, localR);
+        }
+        for (const dbR of dbRoads) {
+          const existingLocal = roadMap.get(dbR.roadSegmentId);
+          roadMap.set(dbR.roadSegmentId, {
+            roadSegmentId: dbR.roadSegmentId,
+            roadName: dbR.roadName ?? existingLocal?.roadName,
+            sessionCount: Math.max(dbR.sessionCount, existingLocal?.sessionCount ?? 0),
+          });
+        }
+
+        return {
+          ...current,
+          sessions: mergedSessions,
+          roadVisits: Array.from(roadMap.values()),
+        };
+      });
+    } catch {
+      // Ağ hatasında yerel kayıtlar korunur
+    }
+  }
 
   useEffect(() => {
-    if (!mapContainerRef.current) return;
-    const adapter = new LeafletMapAdapter(mapContainerRef.current);
-    mapAdapterRef.current = adapter;
+    clearLegacySharedLocalState();
+
+    const stored = getStoredAuthSession();
+    if (!stored) {
+      setUserSession(null);
+      setLocalState(createEmptyLocalState());
+      setAuthChecking(false);
+      return;
+    }
+
+    const userState = loadLocalState(stored.userId);
+    setLocalState(userState);
+    setUserSession(stored);
+    setAuthChecking(false);
+    void hydrateFromBackend(stored, userState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function handleAuthenticated(session: AuthUserSession) {
+    resetTimingRefs();
+    setActiveSession(null);
+    setRawPoints([]);
+    setSessionCrossedRoads([]);
+    const userState = loadLocalState(session.userId);
+    setLocalState(userState);
+    setUserSession(session);
+    void hydrateFromBackend(session, userState);
+  }
+
+  useEffect(() => {
+    if (!userSession) return;
+    saveLocalState(localState, userSession.userId);
+  }, [localState, userSession]);
+
+  useEffect(() => {
+    if (authChecking || !userSession) return;
+
+    let rafId = 0;
+    let timeoutId = 0;
+
+    rafId = requestAnimationFrame(() => {
+      const container = mapContainerRef.current;
+      if (!container) return;
+
+      if (!mapAdapterRef.current) {
+        mapAdapterRef.current = new LeafletMapAdapter(container);
+      }
+
+      mapAdapterRef.current.refreshSize();
+      timeoutId = window.setTimeout(() => {
+        mapAdapterRef.current?.refreshSize();
+      }, 250);
+    });
 
     return () => {
-      adapter.destroy();
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(timeoutId);
+      mapAdapterRef.current?.destroy();
       mapAdapterRef.current = null;
     };
-  }, []);
+  }, [authChecking, userSession]);
 
   function locateMe(shouldCenter = true) {
     if (!isGeolocationSupported()) {
@@ -86,20 +304,43 @@ export function App() {
   }
 
   useEffect(() => {
+    if (!userSession) return;
     locateMe(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [userSession]);
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      if (!activeSession) return;
+      setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
+
+      if (document.visibilityState === "hidden" && activeSession.status === "active") {
+        setStatusMessage(
+          "Ekran/sekme arka planda: Süre zaman damgasıyla devam eder, mobil tarayıcıda GPS noktaları kısıtlanabilir."
+        );
+      } else if (document.visibilityState === "visible" && activeSession.status === "active") {
+        setStatusMessage("Ekran tekrar aktif — süre güncellendi ve konum kaydı sürüyor.");
+      }
+    }
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSession]);
 
   useEffect(() => {
     if (!activeSession || activeSession.status !== "active") {
+      setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
       return;
     }
 
+    setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
     const timer = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
+      setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
     }, 1000);
 
     return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSession]);
 
   useEffect(() => {
@@ -146,14 +387,56 @@ export function App() {
     }));
   }, [localState.roadVisits]);
 
+  const selectedRoadDetail = useMemo(() => {
+    if (!selectedRoadId) return null;
+    const road = localState.roadVisits.find((r) => r.roadSegmentId === selectedRoadId);
+    if (!road) return null;
+
+    const visual = getRoadVisualState(road.sessionCount);
+    const directSessions = localState.sessions.filter(
+      (s) => Array.isArray(s.matchedRoadIds) && s.matchedRoadIds.includes(road.roadSegmentId)
+    );
+    const passingSessions =
+      directSessions.length > 0
+        ? directSessions
+        : localState.sessions.slice(0, road.sessionCount);
+
+    return {
+      road,
+      visual,
+      passingSessions,
+    };
+  }, [selectedRoadId, localState.roadVisits, localState.sessions]);
   const mapRoutes: RoutePolylineInput[] = useMemo(() => {
+    const roadCountById = new Map<string, number>();
+    for (const road of localState.roadVisits) {
+      roadCountById.set(road.roadSegmentId, road.sessionCount);
+    }
+
+    const fallbackMaxCount =
+      localState.roadVisits.length > 0
+        ? Math.max(...localState.roadVisits.map((r) => r.sessionCount))
+        : 1;
+
     const completedRoutes: RoutePolylineInput[] = localState.sessions.map((session) => {
-      const pts = localState.pointsBySessionId[session.id] ?? [];
-      const roadCount = coloredRoads[0]?.sessionCount ?? 1;
+      const pts = snappedRoutesById[session.id] ?? localState.pointsBySessionId[session.id] ?? [];
+      const ownRoadIds = session.matchedRoadIds ?? [];
+      const ownCounts = ownRoadIds
+        .map((id) => roadCountById.get(id))
+        .filter((count): count is number => typeof count === "number");
+      const sessionRoadCount = ownCounts.length > 0 ? Math.max(...ownCounts) : fallbackMaxCount;
+      const firstMatchedRoad = ownRoadIds
+        .map((id) => localState.roadVisits.find((r) => r.roadSegmentId === id))
+        .find(Boolean);
+      const visualState = getRoadVisualState(sessionRoadCount);
       return {
         id: session.id,
         points: pts,
-        color: getRoadVisualState(roadCount).color,
+        color: visualState.color,
+        roadSegmentIds: ownRoadIds,
+        label: firstMatchedRoad?.roadName
+          ? `${firstMatchedRoad.roadName} (${visualState.colorName})`
+          : `${session.id} (${visualState.colorName})`,
       };
     });
 
@@ -166,7 +449,19 @@ export function App() {
     }
 
     return completedRoutes;
-  }, [localState.sessions, localState.pointsBySessionId, cleanPoints, coloredRoads]);
+  }, [localState.sessions, localState.pointsBySessionId, snappedRoutesById, cleanPoints, localState.roadVisits]);
+  useEffect(() => {
+    mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
+      const matchedId =
+        clickedRoute.roadSegmentIds?.find((id) =>
+          localState.roadVisits.some((r) => r.roadSegmentId === id)
+        ) ?? localState.roadVisits[0]?.roadSegmentId ?? null;
+      if (matchedId) {
+        setSelectedRoadId(matchedId);
+      }
+    });
+  }, [localState.roadVisits]);
+
 
   useEffect(() => {
     const lastClean = cleanPoints[cleanPoints.length - 1];
@@ -177,53 +472,123 @@ export function App() {
   }, [mapRoutes, cleanPoints, currentLocation]);
 
   function handleStart() {
+    if (!userSession) return;
+
+    const nowMs = Date.now();
+    accumulatedMsRef.current = 0;
+    activeSegmentStartMsRef.current = nowMs;
+
     const newSession = startWalkingSession({
-      id: `session_${Date.now()}`,
-      userId: "local-user-1",
-      startedAt: new Date().toISOString(),
+      id: `session_${nowMs}`,
+      userId: userSession.userId,
+      startedAt: new Date(nowMs).toISOString(),
     });
     setActiveSession(newSession);
     setRawPoints([]);
+    setSessionCrossedRoads([]);
     setElapsedSeconds(0);
-    setStatusMessage("Oturum başladı — yürüyüş kaydı aktif.");
+    setStatusMessage("Oturum başladı — Sola veya Sağa yürüme butonlarıyla adım atabilirsin.");
   }
 
   function handlePauseOrResume() {
     if (!activeSession) return;
+    const nowMs = Date.now();
 
     if (activeSession.status === "active") {
+      if (activeSegmentStartMsRef.current !== null) {
+        accumulatedMsRef.current += Math.max(0, nowMs - activeSegmentStartMsRef.current);
+        activeSegmentStartMsRef.current = null;
+      }
+      setElapsedSeconds(Math.floor(accumulatedMsRef.current / 1000));
       setActiveSession(pauseWalkingSession(activeSession));
       setStatusMessage("Oturum duraklatıldı.");
     } else if (activeSession.status === "paused") {
+      activeSegmentStartMsRef.current = nowMs;
+      setElapsedSeconds(computeTotalElapsedSeconds(nowMs));
       setActiveSession(resumeWalkingSession(activeSession));
       setStatusMessage("Oturum devam ediyor.");
     }
   }
 
+  function handleWalkDirection(direction: WalkDirection) {
+    if (!activeSession || activeSession.status !== "active") {
+      setStatusMessage("Adım atmak için oturumun ACTIVE durumda olması gerekir.");
+      return;
+    }
+
+    const lastPoint = rawPoints[rawPoints.length - 1];
+    const baseLat = lastPoint ? lastPoint.latitude : currentLocation ? currentLocation.latitude : 40.7654;
+    const baseLon = lastPoint ? lastPoint.longitude : currentLocation ? currentLocation.longitude : 29.9408;
+    const stepIndex = rawPoints.length + 1;
+    const stepCfg = getDirectionalStepConfig(direction);
+    const nextTimestampMs = lastPoint ? Date.parse(lastPoint.timestamp) + 15_000 : Date.now();
+
+    const nextPoint: GpsPoint = {
+      id: `${activeSession.id}_${direction}_${stepIndex}`,
+      sessionId: activeSession.id,
+      latitude: baseLat + stepCfg.dLat,
+      longitude: baseLon + stepCfg.dLon,
+      timestamp: new Date(nextTimestampMs).toISOString(),
+      accuracyMeters: 8,
+    };
+
+    setRawPoints((prev) => [...prev, nextPoint]);
+    setCurrentLocation({
+      latitude: nextPoint.latitude,
+      longitude: nextPoint.longitude,
+      accuracyMeters: nextPoint.accuracyMeters,
+    });
+    setSessionCrossedRoads((prev) => [
+      ...prev,
+      { roadSegmentId: stepCfg.roadSegmentId, roadName: stepCfg.roadName },
+    ]);
+    setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
+    setStatusMessage(
+      `${direction === "left" ? "Sola" : "Sağa"} adım eklendi (${stepCfg.roadName}).`
+    );
+  }
+
   async function handleFinish() {
-    if (!activeSession) return;
+    if (!activeSession || !userSession) return;
 
     stopWatchRef.current?.();
     stopWatchRef.current = null;
 
+    const endMs = Date.now();
+    if (activeSession.status === "active" && activeSegmentStartMsRef.current !== null) {
+      accumulatedMsRef.current += Math.max(0, endMs - activeSegmentStartMsRef.current);
+      activeSegmentStartMsRef.current = null;
+    }
+    const finalDurationSeconds = Math.max(0, Math.floor(accumulatedMsRef.current / 1000));
+    setElapsedSeconds(finalDurationSeconds);
+
     const { session: completedSession, cleanPoints: finalCleanPoints } = finishWalkingSession({
       session: activeSession,
       rawPoints,
-      endedAt: new Date().toISOString(),
-      activeDurationSeconds: elapsedSeconds,
+      endedAt: new Date(endMs).toISOString(),
+      activeDurationSeconds: finalDurationSeconds,
     });
 
     setStatusMessage("Geçilen yollar eşleştiriliyor...");
     const matchedRoadsFromPoints = await extractCrossedRoadsFromPoints(finalCleanPoints);
+    const allCrossedRoads = [...sessionCrossedRoads, ...matchedRoadsFromPoints];
+
+    const uniqueMatchedRoadIds = Array.from(
+      new Set(allCrossedRoads.map((r) => r.roadSegmentId).filter(Boolean))
+    );
+    const sessionWithRoads: WalkingSession = {
+      ...completedSession,
+      matchedRoadIds: uniqueMatchedRoadIds,
+    };
 
     const updatedRoadVisits = mergeSessionRoadVisits({
       existingVisits: localState.roadVisits,
-      crossedRoadSegmentsInSession: matchedRoadsFromPoints,
+      crossedRoadSegmentsInSession: allCrossedRoads,
     }).map(({ visual: _visual, ...visit }) => visit);
 
     setLocalState((prev) => {
       const nextState: KerterizLocalState = {
-        sessions: [completedSession, ...prev.sessions],
+        sessions: [sessionWithRoads, ...prev.sessions],
         pointsBySessionId: {
           ...prev.pointsBySessionId,
           [completedSession.id]: finalCleanPoints,
@@ -240,9 +605,11 @@ export function App() {
       });
     });
 
+    resetTimingRefs();
     setActiveSession(null);
+    setSessionCrossedRoads([]);
     setStatusMessage(
-      `Oturum tamamlandı (${completedSession.distanceMeters.toFixed(0)} m, ${formatDuration(completedSession.durationSeconds)}).`
+      `Oturum tamamlandı (${completedSession.distanceMeters.toFixed(0)} m, ${formatDuration(completedSession.durationSeconds)}). Senkronizasyon kuyruğuna eklendi.`
     );
   }
 
@@ -250,17 +617,54 @@ export function App() {
     if (isSyncing || localState.syncQueue.length === 0) return;
 
     setIsSyncing(true);
-    setStatusMessage("Senkronizasyon kuyruğu işleniyor...");
+    setStatusMessage("Senkronizasyon kuyruğu sunucuya gönderiliyor...");
 
-    const result = await processSyncQueue(localState);
+    const activeUserId = userSession?.userId ?? "local-user-1";
+    const pushHandler = createBackendPushHandler(activeUserId, userSession?.token);
+    const result = await processSyncQueue(localState, pushHandler);
 
     setLocalState(result.nextState);
+    if (userSession) {
+      await hydrateFromBackend(userSession, result.nextState);
+    }
     setIsSyncing(false);
     setStatusMessage(
       `Senkronizasyon tamamlandı: ${result.syncedCount} kayıt işlendi, ${result.failedCount} hata.`
     );
   }
 
+  async function handleLogout() {
+    stopWatchRef.current?.();
+    stopWatchRef.current = null;
+    resetTimingRefs();
+    setActiveSession(null);
+    setSessionCrossedRoads([]);
+    setLocalState(createEmptyLocalState());
+    await logoutUser();
+    setUserSession(null);
+  }
+
+  if (authChecking) {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontFamily: "system-ui, -apple-system, sans-serif",
+          backgroundColor: "#0f172a",
+          color: "#f8fafc",
+        }}
+      >
+        Oturum kontrol ediliyor...
+      </main>
+    );
+  }
+
+  if (!userSession) {
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
   return (
     <main
       style={{
@@ -273,9 +677,39 @@ export function App() {
         margin: "0 auto",
       }}
     >
-      <header style={{ marginBottom: 20 }}>
-        <h1 style={{ margin: 0, fontSize: 28 }}>Kerteriz</h1>
-        <p style={{ margin: "6px 0 0", color: "#89919D" }}>{statusMessage}</p>
+      <header
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          gap: 12,
+          marginBottom: 20,
+        }}
+      >
+        <div>
+          <h1 style={{ margin: 0, fontSize: 28 }}>Kerteriz</h1>
+          <p style={{ margin: "6px 0 0", color: "#89919D" }}>{statusMessage}</p>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ fontSize: 13, color: "#475569", fontWeight: 600 }}>
+            @{userSession.username}
+          </span>
+          <button
+            type="button"
+            onClick={handleLogout}
+            style={{
+              padding: "7px 12px",
+              backgroundColor: "#FFFFFF",
+              color: "#20242B",
+              border: "1px solid #D0D5DD",
+              borderRadius: 8,
+              cursor: "pointer",
+              fontSize: 13,
+            }}
+          >
+            Çıkış Yap
+          </button>
+        </div>
       </header>
 
       <section
@@ -322,6 +756,36 @@ export function App() {
             </button>
             <button
               type="button"
+              onClick={() => handleWalkDirection("left")}
+              style={{
+                padding: "10px 14px",
+                backgroundColor: "#FFFFFF",
+                color: "#20242B",
+                border: "1px solid #D0D5DD",
+                borderRadius: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              ← Yürü: Sola
+            </button>
+            <button
+              type="button"
+              onClick={() => handleWalkDirection("right")}
+              style={{
+                padding: "10px 14px",
+                backgroundColor: "#FFFFFF",
+                color: "#20242B",
+                border: "1px solid #D0D5DD",
+                borderRadius: 8,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Yürü: Sağa →
+            </button>
+            <button
+              type="button"
               onClick={handleFinish}
               style={{
                 padding: "10px 18px",
@@ -363,12 +827,15 @@ export function App() {
         }}
       >
         <div
+          key={userSession.userId}
           ref={mapContainerRef}
           style={{
             width: "100%",
             height: 340,
+            minHeight: 340,
             borderRadius: 8,
             overflow: "hidden",
+            position: "relative",
           }}
         />
       </section>
@@ -408,16 +875,83 @@ export function App() {
       </section>
 
       <section style={{ backgroundColor: "#FFFFFF", padding: 18, borderRadius: 12, marginBottom: 24 }}>
-        <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>Keşfedilen Yollar (Oturum Sıklığı)</h2>
+
+      
+      {selectedRoadDetail && (
+        <section
+          style={{
+            backgroundColor: "#FFFFFF",
+            padding: 18,
+            borderRadius: 12,
+            marginBottom: 24,
+            borderLeft: `6px solid ${selectedRoadDetail.visual.color}`,
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 12,
+              marginBottom: 10,
+            }}
+          >
+            <div>
+              <h2 style={{ margin: 0, fontSize: 18 }}>
+                Yol Geçiş Geçmişi: {selectedRoadDetail.road.roadName ?? selectedRoadDetail.road.roadSegmentId}
+              </h2>
+              <p style={{ margin: "4px 0 0", fontSize: 13, color: "#475569" }}>
+                Durum:{" "}
+                <strong style={{ color: selectedRoadDetail.visual.color }}>
+                  {selectedRoadDetail.visual.colorName} ({selectedRoadDetail.visual.color})
+                </strong>{" "}
+                — Toplam {selectedRoadDetail.road.sessionCount} oturum
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedRoadId(null)}
+              style={{
+                padding: "6px 10px",
+                backgroundColor: "#F7F8FA",
+                color: "#20242B",
+                border: "1px solid #D0D5DD",
+                borderRadius: 6,
+                cursor: "pointer",
+                fontSize: 12,
+              }}
+            >
+              Kapat
+            </button>
+          </div>
+          {selectedRoadDetail.passingSessions.length === 0 ? (
+            <p style={{ margin: 0, fontSize: 13, color: "#89919D" }}>
+              Bu yola ait oturum zaman kaydı bulunamadı.
+            </p>
+          ) : (
+            <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6, fontSize: 14 }}>
+              {selectedRoadDetail.passingSessions.map((sess) => (
+                <li key={sess.id}>
+                  <strong>{formatDateTime(sess.startedAt)}</strong>
+                  {sess.endedAt ? ` → ${formatDateTime(sess.endedAt)}` : ""}{" "}
+                  ({sess.distanceMeters.toFixed(0)} m, {formatDuration(sess.durationSeconds)})
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+      <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>Keşfedilen Yollar (Oturum Sıklığı)</h2>
         {coloredRoads.length === 0 ? (
           <p style={{ margin: 0, color: "#89919D" }}>
-            Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum başlatıp yürüyerek test edebilirsin.
+            Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum başlatıp Sola/Sağa yürüme butonlarıyla test edebilirsin.
           </p>
         ) : (
           <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: 8 }}>
             {coloredRoads.map((road) => (
               <li
                 key={road.roadSegmentId}
+                onClick={() => setSelectedRoadId(road.roadSegmentId)}
                 style={{
                   display: "flex",
                   justifyContent: "space-between",
@@ -479,8 +1013,8 @@ export function App() {
         </p>
         {localState.sessions.length > 0 && (
           <ul style={{ paddingLeft: 18, margin: 0 }}>
-            {localState.sessions.map((s) => (
-              <li key={s.id} style={{ marginBottom: 6 }}>
+            {localState.sessions.map((s, index) => (
+              <li key={`${s.id}_${index}`} style={{ marginBottom: 6 }}>
                 <strong>{s.id}</strong> — {s.distanceMeters.toFixed(0)} m,{" "}
                 {formatDuration(s.durationSeconds)} (synced: {String(s.synced)})
               </li>

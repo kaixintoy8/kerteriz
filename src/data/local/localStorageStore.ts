@@ -1,4 +1,4 @@
-import type { GpsPoint, RoadSegmentVisit, WalkingSession } from "../../domain/models/walkingModel";
+﻿import type { GpsPoint, RoadSegmentVisit, WalkingSession } from "../../domain/models/walkingModel";
 
 export interface SyncQueueItem {
   id: string;
@@ -15,20 +15,36 @@ export interface KerterizLocalState {
   syncQueue: SyncQueueItem[];
 }
 
-const STORAGE_KEY = "kerteriz_local_state_v1";
+const STORAGE_KEY_PREFIX = "kerteriz_local_state_v1";
+const LEGACY_SHARED_KEY = "kerteriz_local_state_v1";
 
-const DEFAULT_STATE: KerterizLocalState = {
-  sessions: [],
-  pointsBySessionId: {},
-  roadVisits: [],
-  syncQueue: [],
-};
+export function createEmptyLocalState(): KerterizLocalState {
+  return {
+    sessions: [],
+    pointsBySessionId: {},
+    roadVisits: [],
+    syncQueue: [],
+  };
+}
 
-export function loadLocalState(): KerterizLocalState {
+function resolveStorageKey(userId?: string | null): string {
+  const normalized = userId?.trim();
+  return normalized ? `${STORAGE_KEY_PREFIX}_${normalized}` : `${STORAGE_KEY_PREFIX}_anonymous`;
+}
+
+export function clearLegacySharedLocalState(): void {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_SHARED_KEY);
+  } catch {
+    // Depolama erişim hatalarını yoksay
+  }
+}
+
+export function loadLocalState(userId?: string | null): KerterizLocalState {
+  try {
+    const raw = window.localStorage.getItem(resolveStorageKey(userId));
     if (!raw) {
-      return { ...DEFAULT_STATE };
+      return createEmptyLocalState();
     }
     const parsed = JSON.parse(raw) as Partial<KerterizLocalState>;
     return {
@@ -41,12 +57,16 @@ export function loadLocalState(): KerterizLocalState {
       syncQueue: Array.isArray(parsed.syncQueue) ? parsed.syncQueue : [],
     };
   } catch {
-    return { ...DEFAULT_STATE };
+    return createEmptyLocalState();
   }
 }
 
-export function saveLocalState(state: KerterizLocalState): void {
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+export function saveLocalState(state: KerterizLocalState, userId?: string | null): void {
+  try {
+    window.localStorage.setItem(resolveStorageKey(userId), JSON.stringify(state));
+  } catch {
+    // Depolama erişim hatalarını yoksay
+  }
 }
 
 export function enqueueSyncItem(

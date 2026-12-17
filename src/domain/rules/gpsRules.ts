@@ -1,8 +1,9 @@
 import type { GpsPoint } from "../models/walkingModel";
 
 const EARTH_RADIUS_METERS = 6_371_000;
-export const MAX_ACCEPTED_ACCURACY_METERS = 50;
-export const MAX_WALKING_SPEED_MPS = 7;
+export const MAX_ACCEPTED_ACCURACY_METERS = 35;
+export const MAX_WALKING_SPEED_MPS = 4.5;
+export const MAX_SINGLE_STEP_METERS = 150;
 
 function toRadians(degrees: number): number {
   return (degrees * Math.PI) / 180;
@@ -62,6 +63,10 @@ export function isReasonableStep(previousPoint: GpsPoint, currentPoint: GpsPoint
     currentPoint.latitude,
     currentPoint.longitude
   );
+
+  if (distanceMeters > MAX_SINGLE_STEP_METERS) {
+    return false;
+  }
 
   const speedMps = distanceMeters / (elapsedMs / 1000);
   return speedMps <= MAX_WALKING_SPEED_MPS;

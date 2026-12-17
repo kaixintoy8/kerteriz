@@ -15,6 +15,45 @@ export interface ProcessSyncQueueResult {
   failedCount: number;
 }
 
+function getApiBaseUrl(): string | null {
+  const raw = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+  if (!raw) return null;
+  return raw.replace(/\/+$/, "");
+}
+
+export function createBackendPushHandler(
+  userId: string,
+  token?: string
+): SyncPushHandler {
+  return async ({ item, session, points, roadVisits }) => {
+    const baseUrl = getApiBaseUrl();
+    if (!baseUrl) {
+      return false;
+    }
+
+    const response = await fetch(`${baseUrl}/api/sessions/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({
+        idempotencyKey: item.id,
+        userId: session?.userId ?? userId,
+        session,
+        points,
+        matchedRoads: roadVisits.map((r) => ({
+          roadSegmentId: r.roadSegmentId,
+          roadName: r.roadName,
+        })),
+      }),
+    });
+
+    return response.ok;
+  };
+}
+
 export async function processSyncQueue(
   state: KerterizLocalState,
   pushHandler?: SyncPushHandler

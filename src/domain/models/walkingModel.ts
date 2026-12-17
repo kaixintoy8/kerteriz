@@ -1,4 +1,4 @@
-﻿export type SessionStatus = "idle" | "active" | "paused" | "completed";
+export type SessionStatus = "idle" | "active" | "paused" | "completed";
 
 export interface GpsPoint {
   id: string;
@@ -19,6 +19,7 @@ export interface WalkingSession {
   durationSeconds: number;
   city?: string;
   synced: boolean;
+  matchedRoadIds?: string[];
 }
 
 export interface RoadSegmentVisit {
