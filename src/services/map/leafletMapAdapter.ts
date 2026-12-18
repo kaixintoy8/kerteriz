@@ -4,6 +4,7 @@ import type { GpsPoint } from "../../domain/models/walkingModel";
 
 export interface RoutePolylineInput {
   id: string;
+  sessionId?: string;
   points: GpsPoint[];
   color: string;
   roadSegmentIds?: string[];

@@ -128,6 +128,20 @@ export function App() {
   const stopWatchRef = useRef<(() => void) | null>(null);
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapAdapterRef = useRef<LeafletMapAdapter | null>(null);
+  const [expandedSessionIds, setExpandedSessionIds] = useState<Record<string, boolean>>({});
+  const [highlightedSessionId, setHighlightedSessionId] = useState<string | null>(null);
+  const sessionCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  function handleSelectSessionFromMap(sessionId: string) {
+    setExpandedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
+    setHighlightedSessionId(sessionId);
+    window.requestAnimationFrame(() => {
+      sessionCardRefs.current[sessionId]?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+  }
 
   const accumulatedMsRef = useRef<number>(0);
   const activeSegmentStartMsRef = useRef<number | null>(null);
@@ -452,13 +466,15 @@ export function App() {
   }, [localState.sessions, localState.pointsBySessionId, snappedRoutesById, cleanPoints, localState.roadVisits]);
   useEffect(() => {
     mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
+      const targetSessionId = clickedRoute.sessionId ?? clickedRoute.id;
+      if (targetSessionId && targetSessionId !== "active-live-route") {
+        handleSelectSessionFromMap(targetSessionId);
+      }
       const matchedId =
         clickedRoute.roadSegmentIds?.find((id) =>
           localState.roadVisits.some((r) => r.roadSegmentId === id)
         ) ?? localState.roadVisits[0]?.roadSegmentId ?? null;
-      if (matchedId) {
-        setSelectedRoadId(matchedId);
-      }
+      void matchedId;
     });
   }, [localState.roadVisits]);
 
@@ -977,7 +993,101 @@ export function App() {
         )}
       </section>
 
-      <section style={{ backgroundColor: "#FFFFFF", padding: 18, borderRadius: 12 }}>
+            <section style={{ backgroundColor: "#FFFFFF", padding: 18, borderRadius: 12, marginBottom: 24 }}>
+        <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>
+          Ba?lat?Biti? Oturumlar? (Yol & S?re Kartlar?)
+        </h2>
+        {localState.sessions.length === 0 ? (
+          <p style={{ margin: 0, color: "#89919D" }}>Hen?z tamamlanm?? oturum yok.</p>
+        ) : (
+          <div style={{ display: "grid", gap: 10 }}>
+            {localState.sessions.map((session) => {
+              const isOpen = expandedSessionIds[session.id] ?? true;
+              const isHighlighted = highlightedSessionId === session.id;
+              const sessionRoads = coloredRoads.filter((r) =>
+                (session.matchedRoadIds ?? []).includes(r.roadSegmentId)
+              );
+
+              return (
+                <div
+                  key={session.id}
+                  ref={(el) => {
+                    sessionCardRefs.current[session.id] = el;
+                  }}
+                  style={{
+                    borderRadius: 10,
+                    border: isHighlighted ? "2px solid #3287E8" : "1px solid #E4E7EC",
+                    backgroundColor: "#F7F8FA",
+                    overflow: "hidden",
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedSessionIds((prev) => ({ ...prev, [session.id]: !isOpen }))
+                    }
+                    style={{
+                      width: "100%",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      padding: "12px 14px",
+                      background: "transparent",
+                      border: "none",
+                      cursor: "pointer",
+                      textAlign: "left",
+                    }}
+                  >
+                    <div>
+                      <strong>{session.id}</strong>
+                      <div style={{ fontSize: 12, color: "#89919D", marginTop: 2 }}>
+                        {session.startedAt} ? {session.endedAt ?? "Devam ediyor"} ?{" "}
+                        {formatDuration(session.durationSeconds)} ? {session.distanceMeters.toFixed(0)} m
+                      </div>
+                    </div>
+                    <span style={{ fontSize: 13, fontWeight: 600, color: "#20242B" }}>
+                      {isOpen ? "Kapat ?" : "A? ?"}
+                    </span>
+                  </button>
+
+                  {isOpen && (
+                    <div style={{ padding: "0 14px 14px", borderTop: "1px solid #E4E7EC" }}>
+                      {sessionRoads.length === 0 ? (
+                        <p style={{ margin: "10px 0 0", fontSize: 13, color: "#89919D" }}>
+                          Bu oturuma ba?l? yol kayd? bulunamad?.
+                        </p>
+                      ) : (
+                        <ul style={{ listStyle: "none", padding: 0, margin: "10px 0 0", display: "grid", gap: 6 }}>
+                          {sessionRoads.map((road) => (
+                            <li
+                              key={road.roadSegmentId}
+                              style={{
+                                display: "flex",
+                                justifyContent: "space-between",
+                                padding: "8px 10px",
+                                borderRadius: 8,
+                                backgroundColor: "#FFFFFF",
+                                borderLeft: `5px solid ${road.visual.color}`,
+                              }}
+                            >
+                              <span>{road.roadName ?? road.roadSegmentId}</span>
+                              <span style={{ fontSize: 12, fontWeight: 700, color: road.visual.color }}>
+                                {road.sessionCount} oturum ({road.visual.colorName})
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+<section style={{ backgroundColor: "#FFFFFF", padding: 18, borderRadius: 12 }}>
         <div
           style={{
             display: "flex",
