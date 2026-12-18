@@ -50,7 +50,6 @@ export class LeafletMapAdapter {
         img.alt = "";
         img.decoding = "async";
         img.loading = "eager";
-        img.referrerPolicy = "no-referrer";
         img.style.width = "256px";
         img.style.height = "256px";
         img.style.display = "block";
