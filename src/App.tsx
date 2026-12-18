@@ -995,10 +995,10 @@ export function App() {
 
             <section style={{ backgroundColor: "#FFFFFF", padding: 18, borderRadius: 12, marginBottom: 24 }}>
         <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>
-          Ba?lat?Biti? Oturumlar? (Yol & S?re Kartlar?)
+          Başlat/Bitiş Oturumları (Yol & Süre Kartları)
         </h2>
         {localState.sessions.length === 0 ? (
-          <p style={{ margin: 0, color: "#89919D" }}>Hen?z tamamlanm?? oturum yok.</p>
+          <p style={{ margin: 0, color: "#89919D" }}>Henüz tamamlanmış oturum yok.</p>
         ) : (
           <div style={{ display: "grid", gap: 10 }}>
             {localState.sessions.map((session) => {
@@ -1041,12 +1041,12 @@ export function App() {
                     <div>
                       <strong>{session.id}</strong>
                       <div style={{ fontSize: 12, color: "#89919D", marginTop: 2 }}>
-                        {session.startedAt} ? {session.endedAt ?? "Devam ediyor"} ?{" "}
-                        {formatDuration(session.durationSeconds)} ? {session.distanceMeters.toFixed(0)} m
+                        {session.startedAt} → {session.endedAt ?? "Devam ediyor"} →{" "}
+                        {formatDuration(session.durationSeconds)} → {session.distanceMeters.toFixed(0)} m
                       </div>
                     </div>
                     <span style={{ fontSize: 13, fontWeight: 600, color: "#20242B" }}>
-                      {isOpen ? "Kapat ?" : "A? ?"}
+                      {isOpen ? "Kapat ↓" : "Aç ↑"}
                     </span>
                   </button>
 
@@ -1054,7 +1054,7 @@ export function App() {
                     <div style={{ padding: "0 14px 14px", borderTop: "1px solid #E4E7EC" }}>
                       {sessionRoads.length === 0 ? (
                         <p style={{ margin: "10px 0 0", fontSize: 13, color: "#89919D" }}>
-                          Bu oturuma ba?l? yol kayd? bulunamad?.
+                          Bu oturuma bağlı yol kaydı bulunamadı.
                         </p>
                       ) : (
                         <ul style={{ listStyle: "none", padding: 0, margin: "10px 0 0", display: "grid", gap: 6 }}>
