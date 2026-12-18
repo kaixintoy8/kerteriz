@@ -11,6 +11,7 @@ export interface GpsPoint {
 
 export interface WalkingSession {
   id: string;
+  title?: string;
   userId: string;
   status: SessionStatus;
   startedAt: string;
