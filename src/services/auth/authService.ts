@@ -1,15 +1,34 @@
 ﻿const SESSION_STORAGE_KEY = "kerteriz_auth_session_v1";
 
+export type GenderOption = "female" | "male" | "other" | "prefer_not_to_say";
+
 export interface AuthUserSession {
   userId: string;
   username: string;
+  firstName: string;
+  lastName: string;
+  birthDate?: string;
+  gender?: GenderOption;
   token?: string;
+}
+
+export interface RegisterPayload {
+  username: string;
+  password: string;
+  firstName: string;
+  lastName: string;
+  birthDate?: string;
+  gender?: GenderOption;
 }
 
 interface AuthApiResponse {
   ok?: boolean;
   userId?: string;
   username?: string;
+  firstName?: string;
+  lastName?: string;
+  birthDate?: string;
+  gender?: GenderOption;
   token?: string;
   message?: string;
   error?: {
@@ -53,6 +72,10 @@ export function getStoredAuthSession(): AuthUserSession | null {
     return {
       userId: parsed.userId,
       username: parsed.username,
+      firstName: parsed.firstName ?? "",
+      lastName: parsed.lastName ?? "",
+      birthDate: parsed.birthDate,
+      gender: parsed.gender,
       token: parsed.token,
     };
   } catch {
@@ -62,7 +85,7 @@ export function getStoredAuthSession(): AuthUserSession | null {
 
 async function postAuthRequest(
   path: "/api/auth/register" | "/api/auth/login",
-  payload: { username: string; password: string }
+  payload: Record<string, unknown>
 ): Promise<AuthUserSession> {
   const baseUrl = getApiBaseUrl();
   const response = await fetch(`${baseUrl}${path}`, {
@@ -86,12 +109,28 @@ async function postAuthRequest(
     throw new Error(errorMessage);
   }
 
-  const resolvedUsername = normalizeUsername(data.username ?? payload.username);
+  const fallbackUsername =
+    typeof payload.username === "string" ? payload.username : "";
+  const resolvedUsername = normalizeUsername(data.username ?? fallbackUsername);
   const resolvedUserId = data.userId?.trim() || resolvedUsername;
 
   const session: AuthUserSession = {
     userId: resolvedUserId,
     username: resolvedUsername,
+    firstName:
+      data.firstName ??
+      (typeof payload.firstName === "string" ? payload.firstName : ""),
+    lastName:
+      data.lastName ??
+      (typeof payload.lastName === "string" ? payload.lastName : ""),
+    birthDate:
+      data.birthDate ??
+      (typeof payload.birthDate === "string" ? payload.birthDate : undefined),
+    gender:
+      data.gender ??
+      (typeof payload.gender === "string"
+        ? (payload.gender as GenderOption)
+        : undefined),
     token: data.token,
   };
 
@@ -99,19 +138,43 @@ async function postAuthRequest(
   return session;
 }
 
+export async function registerWithProfile(
+  payload: RegisterPayload
+): Promise<AuthUserSession> {
+  const username = normalizeUsername(payload.username);
+  const firstName = payload.firstName.trim();
+  const lastName = payload.lastName.trim();
+
+  if (username.length < 3) {
+    throw new Error("Kullanıcı adı en az 3 karakter olmalı (sadece harf, rakam ve _).");
+  }
+  if (payload.password.length < 6) {
+    throw new Error("Şifre en az 6 karakter olmalı.");
+  }
+  if (!firstName || !lastName) {
+    throw new Error("İsim ve soyisim zorunludur.");
+  }
+
+  return postAuthRequest("/api/auth/register", {
+    username,
+    password: payload.password,
+    firstName,
+    lastName,
+    birthDate: payload.birthDate?.trim() || undefined,
+    gender: payload.gender,
+  });
+}
+
 export async function registerWithUsername(
   rawUsername: string,
   password: string
 ): Promise<AuthUserSession> {
-  const username = normalizeUsername(rawUsername);
-  if (username.length < 3) {
-    throw new Error("Kullanıcı adı en az 3 karakter olmalı (sadece harf, rakam ve _).");
-  }
-  if (password.length < 6) {
-    throw new Error("Şifre en az 6 karakter olmalı.");
-  }
-
-  return postAuthRequest("/api/auth/register", { username, password });
+  return registerWithProfile({
+    username: rawUsername,
+    password,
+    firstName: "",
+    lastName: "",
+  });
 }
 
 export async function loginWithUsername(

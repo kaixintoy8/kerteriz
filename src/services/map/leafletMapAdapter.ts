@@ -140,22 +140,28 @@ export class LeafletMapAdapter {
     for (const route of routes) {
       if (route.points.length < 2) continue;
 
+      const isLiveRoute = route.id === "active-live-route";
       const latLngs: L.LatLngExpression[] = route.points.map((p) => [p.latitude, p.longitude]);
       const polyline = L.polyline(latLngs, {
         color: route.color,
-        weight: 8,
-        opacity: 0.92,
-        interactive: true,
+        weight: isLiveRoute ? 4 : 8,
+        opacity: isLiveRoute ? 0.85 : 0.92,
+        dashArray: isLiveRoute ? "8 6" : undefined,
+        interactive: !isLiveRoute,
       });
 
       if (route.label) {
-        polyline.bindTooltip(`${route.label} (detay için tıkla)`);
+        polyline.bindTooltip(
+          isLiveRoute ? route.label : `${route.label} (detay için tıkla)`
+        );
       }
 
-      polyline.on("click", (e: L.LeafletMouseEvent) => {
-        L.DomEvent.stopPropagation(e);
-        this.onRouteSelect?.(route);
-      });
+      if (!isLiveRoute) {
+        polyline.on("click", (e: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(e);
+          this.onRouteSelect?.(route);
+        });
+      }
 
       polyline.addTo(this.routeLayerGroup);
       polyline.bringToFront();

@@ -1,9 +1,10 @@
 import type { GpsPoint } from "../models/walkingModel";
 
 const EARTH_RADIUS_METERS = 6_371_000;
-export const MAX_ACCEPTED_ACCURACY_METERS = 35;
+export const MAX_ACCEPTED_ACCURACY_METERS = 25;
 export const MAX_WALKING_SPEED_MPS = 4.5;
 export const MAX_SINGLE_STEP_METERS = 150;
+export const MIN_STEP_METERS = 3;
 
 function toRadians(degrees: number): number {
   return (degrees * Math.PI) / 180;
@@ -72,16 +73,46 @@ export function isReasonableStep(previousPoint: GpsPoint, currentPoint: GpsPoint
   return speedMps <= MAX_WALKING_SPEED_MPS;
 }
 
+function isSpikeOutlier(prev: GpsPoint, curr: GpsPoint, next: GpsPoint): boolean {
+  const prevToCurr = calculateDistanceMeters(
+    prev.latitude,
+    prev.longitude,
+    curr.latitude,
+    curr.longitude
+  );
+  const currToNext = calculateDistanceMeters(
+    curr.latitude,
+    curr.longitude,
+    next.latitude,
+    next.longitude
+  );
+  const prevToNext = calculateDistanceMeters(
+    prev.latitude,
+    prev.longitude,
+    next.latitude,
+    next.longitude
+  );
+
+  return prevToCurr > 45 && currToNext > 45 && prevToNext < 25;
+}
+
 export function filterGpsPoints(points: GpsPoint[]): GpsPoint[] {
+  const validSorted = [...points]
+    .filter((pt) => isValidGpsPoint(pt))
+    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+
   const accepted: GpsPoint[] = [];
 
-  for (const point of points) {
-    if (!isValidGpsPoint(point)) {
+  for (let i = 0; i < validSorted.length; i++) {
+    const point = validSorted[i];
+    const lastAccepted = accepted[accepted.length - 1];
+
+    if (lastAccepted && !isReasonableStep(lastAccepted, point)) {
       continue;
     }
 
-    const lastAccepted = accepted[accepted.length - 1];
-    if (lastAccepted && !isReasonableStep(lastAccepted, point)) {
+    const nextPoint = validSorted[i + 1];
+    if (lastAccepted && nextPoint && isSpikeOutlier(lastAccepted, point, nextPoint)) {
       continue;
     }
 
@@ -96,12 +127,15 @@ export function calculateTotalWalkingDistanceMeters(points: GpsPoint[]): number 
   let totalMeters = 0;
 
   for (let i = 1; i < cleanPoints.length; i++) {
-    totalMeters += calculateDistanceMeters(
+    const segmentMeters = calculateDistanceMeters(
       cleanPoints[i - 1].latitude,
       cleanPoints[i - 1].longitude,
       cleanPoints[i].latitude,
       cleanPoints[i].longitude
     );
+    if (segmentMeters >= MIN_STEP_METERS) {
+      totalMeters += segmentMeters;
+    }
   }
 
   return totalMeters;

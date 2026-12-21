@@ -1,4 +1,5 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { GpsPoint, RoadSegmentVisit, WalkingSession } from "./domain/models/walkingModel";
 import { calculateTotalWalkingDistanceMeters, filterGpsPoints } from "./domain/rules/gpsRules";
 import { getRoadVisualState } from "./domain/rules/roadRules";
@@ -26,21 +27,28 @@ import {
   type RoutePolylineInput,
 } from "./services/map/leafletMapAdapter";
 import { extractCrossedRoadsFromPoints } from "./services/map/roadMatcherService";
-import { snapRoutePointsToRoads } from "./services/map/routeGeometryService";
 import {
   getStoredAuthSession,
   logoutUser,
   type AuthUserSession,
 } from "./services/auth/authService";
+import "./styles/kerteriz-theme.css";
 import { AuthScreen } from "./presentation/components/AuthScreen";
 
-type WalkDirection = "left" | "right";
+type AvatarKey = "woman_1" | "woman_2" | "man_1" | "man_2";
 
 interface BackendSessionsResponse {
   ok?: boolean;
   sessions?: WalkingSession[];
   roadVisits?: RoadSegmentVisit[];
 }
+
+const AVATAR_MAP: Record<AvatarKey, string> = {
+  woman_1: "/illustrations/woman_explorer_1.png",
+  woman_2: "/illustrations/woman_explorer_2.png",
+  man_1: "/illustrations/man_explorer_1.png",
+  man_2: "/illustrations/man_explorer_2.png",
+};
 
 function formatDuration(totalSeconds: number): string {
   const safeSeconds = Math.max(0, Math.floor(totalSeconds));
@@ -63,37 +71,10 @@ function formatDateTime(isoString?: string): string {
   });
 }
 
-function getDirectionalStepConfig(direction: WalkDirection): {
-  dLat: number;
-  dLon: number;
-  roadSegmentId: string;
-  roadName: string;
-} {
-  if (direction === "left") {
-    return {
-      dLat: -0.00004,
-      dLon: -0.00022,
-      roadSegmentId: "road_bati_sahil_hatti",
-      roadName: "Batı Sahil Yolu",
-    };
-  }
-  return {
-    dLat: 0.00004,
-    dLon: 0.00022,
-    roadSegmentId: "road_dogu_carsi_hatti",
-    roadName: "Doğu Çarşı Caddesi",
-  };
-}
+
 
 export function App() {
-  const [selectedAvatar, setSelectedAvatar] = useState<"woman_1" | "woman_2" | "man_1" | "man_2">("woman_1");
-
-  const avatarMap = {
-    woman_1: "/illustrations/woman_explorer_1.png",
-    woman_2: "/illustrations/woman_explorer_2.png",
-    man_1: "/illustrations/man_explorer_1.png",
-    man_2: "/illustrations/man_explorer_2.png",
-  };
+  const [selectedAvatar, setSelectedAvatar] = useState<AvatarKey>("woman_1");
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
   const [userSession, setUserSession] = useState<AuthUserSession | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
@@ -106,48 +87,6 @@ export function App() {
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [sessionTitleDraft, setSessionTitleDraft] = useState<string>("");
 
-  function handleRenameSession(sessionId: string) {
-    const target = localState.sessions.find((s) => s.id === sessionId);
-    const currentTitle = target?.title?.trim() || sessionId;
-    const nextTitle = window.prompt("Yeni oturum adını girin:", currentTitle);
-    if (nextTitle === null) return;
-    const trimmed = nextTitle.trim();
-    if (!trimmed) return;
-
-    setLocalState((prev) => ({
-      ...prev,
-      sessions: prev.sessions.map((s) =>
-        s.id === sessionId ? { ...s, title: trimmed } : s
-      ),
-    }));
-  }
-
-  const [snappedRoutesById, setSnappedRoutesById] = useState<Record<string, GpsPoint[]>>({});
-
-  useEffect(() => {
-    let cancelled = false;
-    async function runSnap() {
-      const entries = await Promise.all(
-        localState.sessions.map(async (session) => {
-          const pts = snappedRoutesById[session.id] ?? localState.pointsBySessionId[session.id] ?? [];
-          if (pts.length < 2) return [session.id, pts] as const;
-          const snapped = await snapRoutePointsToRoads(pts);
-          return [session.id, snapped] as const;
-        })
-      );
-      if (cancelled) return;
-      const nextMap: Record<string, GpsPoint[]> = {};
-      for (const [id, pts] of entries) {
-        nextMap[id] = pts;
-      }
-      setSnappedRoutesById(nextMap);
-    }
-    void runSnap();
-    return () => {
-      cancelled = true;
-    };
-  }, [localState.sessions, localState.pointsBySessionId]);
-
   const [sessionCrossedRoads, setSessionCrossedRoads] = useState<
     Array<{ roadSegmentId: string; roadName?: string }>
   >([]);
@@ -159,6 +98,23 @@ export function App() {
   const [highlightedSessionId, setHighlightedSessionId] = useState<string | null>(null);
   const sessionCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
+  const accumulatedMsRef = useRef<number>(0);
+  const activeSegmentStartMsRef = useRef<number | null>(null);
+
+  function handleRenameSession(sessionId: string) {
+    const target = localState.sessions.find((s) => s.id === sessionId);
+    const currentTitle = target?.title?.trim() || sessionId;
+    const nextTitle = window.prompt("Yeni oturum adını girin:", currentTitle);
+    if (nextTitle === null) return;
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+
+    setLocalState((prev) => ({
+      ...prev,
+      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, title: trimmed } : s)),
+    }));
+  }
+
   function handleSelectSessionFromMap(sessionId: string) {
     setExpandedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
     setHighlightedSessionId(sessionId);
@@ -169,9 +125,6 @@ export function App() {
       });
     });
   }
-
-  const accumulatedMsRef = useRef<number>(0);
-  const activeSegmentStartMsRef = useRef<number | null>(null);
 
   function computeTotalElapsedSeconds(nowMs: number = Date.now()): number {
     const runningMs =
@@ -414,6 +367,83 @@ export function App() {
     };
   }, [activeSession]);
 
+
+  useEffect(() => {
+    if (!activeSession || activeSession.status !== "active") return;
+
+    const pressedKeys = new Set<string>();
+    const stepScale = 0.00018;
+
+    function isTypingTarget(target: EventTarget | null): boolean {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (isTypingTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (!["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d"].includes(key)) {
+        return;
+      }
+      e.preventDefault();
+      pressedKeys.add(key);
+    }
+
+    function handleKeyUp(e: KeyboardEvent) {
+      pressedKeys.delete(e.key.toLowerCase());
+    }
+
+    function handleBlur() {
+      pressedKeys.clear();
+    }
+
+    const intervalId = window.setInterval(() => {
+      let dLat = 0;
+      let dLon = 0;
+      if (pressedKeys.has("arrowup") || pressedKeys.has("w")) dLat += stepScale;
+      if (pressedKeys.has("arrowdown") || pressedKeys.has("s")) dLat -= stepScale;
+      if (pressedKeys.has("arrowright") || pressedKeys.has("d")) dLon += stepScale;
+      if (pressedKeys.has("arrowleft") || pressedKeys.has("a")) dLon -= stepScale;
+      if (dLat === 0 && dLon === 0) return;
+
+      setRawPoints((prev) => {
+        const lastPoint = prev[prev.length - 1];
+        const baseLat = lastPoint ? lastPoint.latitude : currentLocation?.latitude ?? 40.7654;
+        const baseLon = lastPoint ? lastPoint.longitude : currentLocation?.longitude ?? 29.9408;
+        const nextTs = lastPoint ? Date.parse(lastPoint.timestamp) + 12_000 : Date.now();
+
+        const nextPoint: GpsPoint = {
+          id: `${activeSession.id}_kbd_${prev.length + 1}`,
+          sessionId: activeSession.id,
+          latitude: baseLat + dLat,
+          longitude: baseLon + dLon,
+          timestamp: new Date(nextTs).toISOString(),
+          accuracyMeters: 8,
+        };
+
+        setCurrentLocation({
+          latitude: nextPoint.latitude,
+          longitude: nextPoint.longitude,
+          accuracyMeters: nextPoint.accuracyMeters,
+        });
+
+        return [...prev, nextPoint];
+      });
+    }, 550);
+
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleBlur);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", handleBlur);
+    };
+  }, [activeSession, currentLocation]);
+
   const cleanPoints = useMemo(() => filterGpsPoints(rawPoints), [rawPoints]);
   const liveDistanceMeters = useMemo(
     () => calculateTotalWalkingDistanceMeters(cleanPoints),
@@ -433,13 +463,9 @@ export function App() {
     if (!road) return null;
 
     const visual = getRoadVisualState(road.sessionCount);
-    const directSessions = localState.sessions.filter(
+    const passingSessions = localState.sessions.filter(
       (s) => Array.isArray(s.matchedRoadIds) && s.matchedRoadIds.includes(road.roadSegmentId)
     );
-    const passingSessions =
-      directSessions.length > 0
-        ? directSessions
-        : localState.sessions.slice(0, road.sessionCount);
 
     return {
       road,
@@ -454,18 +480,13 @@ export function App() {
       roadCountById.set(road.roadSegmentId, road.sessionCount);
     }
 
-    const fallbackMaxCount =
-      localState.roadVisits.length > 0
-        ? Math.max(...localState.roadVisits.map((r) => r.sessionCount))
-        : 1;
-
     const completedRoutes: RoutePolylineInput[] = localState.sessions.map((session) => {
-      const pts = snappedRoutesById[session.id] ?? localState.pointsBySessionId[session.id] ?? [];
+      const pts = localState.pointsBySessionId[session.id] ?? [];
       const ownRoadIds = session.matchedRoadIds ?? [];
       const ownCounts = ownRoadIds
         .map((id) => roadCountById.get(id))
         .filter((count): count is number => typeof count === "number");
-      const sessionRoadCount = ownCounts.length > 0 ? Math.max(...ownCounts) : fallbackMaxCount;
+      const sessionRoadCount = ownCounts.length > 0 ? Math.max(...ownCounts) : 1;
       const firstMatchedRoad = ownRoadIds
         .map((id) => localState.roadVisits.find((r) => r.roadSegmentId === id))
         .find(Boolean);
@@ -481,16 +502,17 @@ export function App() {
       };
     });
 
-    if (cleanPoints.length >= 2) {
+    if (activeSession?.status === "active" && cleanPoints.length >= 3) {
       completedRoutes.push({
         id: "active-live-route",
         points: cleanPoints,
         color: "#3287E8",
+        label: "Canlı Rota",
       });
     }
 
     return completedRoutes;
-  }, [localState.sessions, localState.pointsBySessionId, snappedRoutesById, cleanPoints, localState.roadVisits]);
+  }, [localState.sessions, localState.pointsBySessionId, cleanPoints, localState.roadVisits, activeSession?.status]);
 
   useEffect(() => {
     mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
@@ -499,6 +521,7 @@ export function App() {
         handleSelectSessionFromMap(targetSessionId);
       }
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localState.roadVisits]);
 
   useEffect(() => {
@@ -528,6 +551,7 @@ export function App() {
     setActiveSession(newSession);
     setRawPoints([]);
     setSessionCrossedRoads([]);
+    setSessionTitleDraft("");
     setElapsedSeconds(0);
     setStatusMessage("Oturum başladı — Sola veya Sağa yürüme butonlarıyla adım atabilirsin.");
   }
@@ -551,44 +575,7 @@ export function App() {
       setStatusMessage("Oturum devam ediyor.");
     }
   }
-
-  function handleWalkDirection(direction: WalkDirection) {
-    if (!activeSession || activeSession.status !== "active") {
-      setStatusMessage("Adım atmak için oturumun ACTIVE durumda olması gerekir.");
-      return;
-    }
-
-    const lastPoint = rawPoints[rawPoints.length - 1];
-    const baseLat = lastPoint ? lastPoint.latitude : currentLocation ? currentLocation.latitude : 40.7654;
-    const baseLon = lastPoint ? lastPoint.longitude : currentLocation ? currentLocation.longitude : 29.9408;
-    const stepIndex = rawPoints.length + 1;
-    const stepCfg = getDirectionalStepConfig(direction);
-    const nextTimestampMs = lastPoint ? Date.parse(lastPoint.timestamp) + 15_000 : Date.now();
-
-    const nextPoint: GpsPoint = {
-      id: `${activeSession.id}_${direction}_${stepIndex}`,
-      sessionId: activeSession.id,
-      latitude: baseLat + stepCfg.dLat,
-      longitude: baseLon + stepCfg.dLon,
-      timestamp: new Date(nextTimestampMs).toISOString(),
-      accuracyMeters: 8,
-    };
-
-    setRawPoints((prev) => [...prev, nextPoint]);
-    setCurrentLocation({
-      latitude: nextPoint.latitude,
-      longitude: nextPoint.longitude,
-      accuracyMeters: nextPoint.accuracyMeters,
-    });
-    setSessionCrossedRoads((prev) => [
-      ...prev,
-      { roadSegmentId: stepCfg.roadSegmentId, roadName: stepCfg.roadName },
-    ]);
-    setElapsedSeconds(computeTotalElapsedSeconds(Date.now()));
-    setStatusMessage(
-      `${direction === "left" ? "Sola" : "Sağa"} adım eklendi (${stepCfg.roadName}).`
-    );
-  }
+  void handlePauseOrResume;
 
   async function handleFinish() {
     if (!activeSession || !userSession) return;
@@ -708,20 +695,87 @@ export function App() {
     return <AuthScreen onAuthenticated={handleAuthenticated} />;
   }
 
+  const scrollButtons = (
+    <div
+      aria-label="Sayfa içi kaydırma"
+      style={{
+        position: "fixed",
+        left: "auto",
+        top: "auto",
+        right: 20,
+        bottom: 20,
+        zIndex: 2147483647,
+        display: "flex",
+        flexDirection: "column",
+        gap: 8,
+      }}
+    >
+      <button
+        type="button"
+        onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+        aria-label="Yukarı çık"
+        title="Yukarı çık"
+        style={{
+          minWidth: 78,
+          height: 40,
+          padding: "0 12px",
+          borderRadius: 999,
+          backgroundColor: "#3287E8",
+          color: "#FFFFFF",
+          border: "2px solid #FFFFFF",
+          boxShadow: "0 8px 20px rgba(0, 0, 0, 0.22)",
+          fontSize: 13,
+          fontWeight: 700,
+          cursor: "pointer",
+        }}
+      >
+        Yukarı ↑
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          window.scrollTo({
+            top: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight),
+            behavior: "smooth",
+          })
+        }
+        aria-label="Aşağı in"
+        title="Aşağı in"
+        style={{
+          minWidth: 78,
+          height: 40,
+          padding: "0 12px",
+          borderRadius: 999,
+          backgroundColor: "#24211E",
+          color: "#FFFFFF",
+          border: "2px solid #FFFFFF",
+          boxShadow: "0 8px 20px rgba(0, 0, 0, 0.22)",
+          fontSize: 13,
+          fontWeight: 700,
+          cursor: "pointer",
+        }}
+      >
+        Aşağı ↓
+      </button>
+    </div>
+  );
+
   return (
     <main id="durum" className="kerteriz-shell">
-      <header className="kerteriz-topbar-banner">
-        <div className="kerteriz-brand">
-          <div className="kerteriz-logo-frame">
-            <img
-              src="/illustrations/logo.png"
-              alt="Kerteriz"
-              className="kerteriz-logo-img"
-            />
+      <header className="kerteriz-topbar kerteriz-topbar-compact">
+        <div className="kerteriz-brand" data-avatar={selectedAvatar}>
+          <img
+            src={AVATAR_MAP[selectedAvatar]}
+            alt="Seçili gezgin avatarı"
+            className="kerteriz-brand-avatar"
+          />
+          <div>
+            <h1 className="kerteriz-brand-title">Kerteriz</h1>
+            <p className="kerteriz-brand-subtitle">Yürüyüş ve Keşif Haritası</p>
           </div>
         </div>
 
-        <nav className="kerteriz-nav" aria-label="Bölümler">
+        <nav className="kerteriz-nav-inline" aria-label="Bölümler">
           <a href="#durum">Durum</a>
           <a href="#harita">Konum</a>
           <a href="#yollar">Kerteriz</a>
@@ -730,11 +784,7 @@ export function App() {
 
         <div className="kerteriz-user-box">
           <span className="kerteriz-user-pill">@{userSession.username}</span>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="kerteriz-btn"
-          >
+          <button type="button" onClick={handleLogout} className="kerteriz-btn">
             Çıkış Yap
           </button>
         </div>
@@ -743,65 +793,67 @@ export function App() {
       <div className="kerteriz-main-grid">
         <div className="kerteriz-left-col">
           <section className="kerteriz-hero-card">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-muted)" }}>Karakter Seçimi:</span>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                marginBottom: 12,
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-muted)" }}>
+                Karakter Seçimi:
+              </span>
               <div style={{ display: "flex", gap: 6 }}>
                 {(["woman_1", "woman_2", "man_1", "man_2"] as const).map((av) => (
                   <button
                     key={av}
                     type="button"
                     onClick={() => setSelectedAvatar(av)}
-                    className={`avatar-select-btn ${selectedAvatar === av ? "active" : ""}`}
+                    data-avatar={av} className={`avatar-select-btn ${selectedAvatar === av ? "active" : ""}`}
                     style={{
-                      width: 38,
-                      height: 38,
-                      borderRadius: "50%",
-                      padding: 2,
-                      border: selectedAvatar === av ? "2px solid var(--brand-blue)" : "1px solid var(--border-warm)",
+                      border:
+                        selectedAvatar === av
+                          ? "2px solid var(--brand-blue)"
+                          : "1px solid var(--border-warm)",
                       background: selectedAvatar === av ? "var(--bg-pink-tint)" : "#fff",
                       cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      overflow: "hidden",
-                      transition: "all 0.15s ease"
                     }}
                   >
-                    <img
-                      src={avatarMap[av]}
-                      alt={av}
-                      style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "50%" }}
-                    />
+                    <img src={AVATAR_MAP[av]} alt={av} />
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="kerteriz-hero-frame" style={{
-              backgroundImage: "url('/illustrations/background_trail.png')",
-              backgroundSize: "cover",
-              backgroundPosition: "center",
-              height: 250,
-              borderRadius: 14,
-              border: "1px solid var(--border-warm)",
-              position: "relative",
-              overflow: "hidden",
-              display: "flex",
-              justifyContent: "center",
-              alignItems: "flex-end",
-              paddingBottom: 6
-            }}>
+            <div
+              className="kerteriz-hero-frame"
+              style={{
+                backgroundImage: "url('/illustrations/background_trail.png')",
+                backgroundSize: "cover",
+                backgroundPosition: "center",
+                height: 250,
+                borderRadius: 14,
+                border: "1px solid var(--border-warm)",
+                position: "relative",
+                overflow: "hidden",
+                display: "flex",
+                justifyContent: "center",
+                alignItems: "flex-end",
+                paddingBottom: 6,
+              }}
+            >
               <img
-                src={avatarMap[selectedAvatar]}
+                src={AVATAR_MAP[selectedAvatar]}
                 alt="Keşif Karakteri"
                 className="kerteriz-hero-img"
                 style={{
-                  height: "85%",
-                  maxWidth: "95%",
-                  objectFit: "contain",
+                  maxHeight: 210,
                   zIndex: 2,
                   filter: "drop-shadow(0px 4px 8px rgba(36, 33, 30, 0.18))",
-                  pointerEvents: "none"
+                  pointerEvents: "none",
                 }}
               />
             </div>
@@ -822,11 +874,7 @@ export function App() {
                   {activeSession ? activeSession.status.toUpperCase() : "IDLE"}
                 </div>
               </div>
-              <img
-                src="/illustrations/icon-coffe.png"
-                alt="Durum"
-                className="kerteriz-kpi-icon"
-              />
+              <img src="/illustrations/icon-coffe.png" alt="Durum" className="kerteriz-kpi-icon" />
             </div>
 
             <div className="kerteriz-kpi-card">
@@ -836,11 +884,7 @@ export function App() {
                   {formatDuration(elapsedSeconds)}
                 </div>
               </div>
-              <img
-                src="/illustrations/icon-compass.png"
-                alt="Süre"
-                className="kerteriz-kpi-icon"
-              />
+              <img src="/illustrations/icon-compass.png" alt="Süre" className="kerteriz-kpi-icon" />
             </div>
 
             <div className="kerteriz-kpi-card">
@@ -850,11 +894,7 @@ export function App() {
                   {liveDistanceMeters.toFixed(0)} m
                 </div>
               </div>
-              <img
-                src="/illustrations/icon-boots.png"
-                alt="Mesafe"
-                className="kerteriz-kpi-icon"
-              />
+              <img src="/illustrations/icon-boots.png" alt="Mesafe" className="kerteriz-kpi-icon" />
             </div>
 
             <div className="kerteriz-kpi-card">
@@ -864,11 +904,7 @@ export function App() {
                   {cleanPoints.length} / {rawPoints.length}
                 </div>
               </div>
-              <img
-                src="/illustrations/icon-signpost.png"
-                alt="GPS"
-                className="kerteriz-kpi-icon"
-              />
+              <img src="/illustrations/icon-signpost.png" alt="GPS" className="kerteriz-kpi-icon" />
             </div>
           </section>
         </div>
@@ -898,27 +934,6 @@ export function App() {
                 <>
                   <button
                     type="button"
-                    onClick={handlePauseOrResume}
-                    className="kerteriz-btn"
-                  >
-                    {activeSession.status === "active" ? "Pause" : "Resume"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleWalkDirection("left")}
-                    className="kerteriz-btn"
-                  >
-                    ← Yürü: Sola
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleWalkDirection("right")}
-                    className="kerteriz-btn"
-                  >
-                    Yürü: Sağa →
-                  </button>
-                  <button
-                    type="button"
                     onClick={handleFinish}
                     className="kerteriz-btn kerteriz-btn-danger"
                   >
@@ -927,16 +942,12 @@ export function App() {
                 </>
               )}
 
-              <button
-                type="button"
-                onClick={() => locateMe(true)}
-                className="kerteriz-btn"
-              >
+              <button type="button" onClick={() => locateMe(true)} className="kerteriz-btn">
                 Konumuma Git
               </button>
             </div>
 
-            <div className="kerteriz-action-group">
+            <div className="kerteriz-action-group kerteriz-queue-group">
               <button
                 type="button"
                 onClick={handleSyncQueue}
@@ -946,9 +957,7 @@ export function App() {
                   opacity: isSyncing || localState.syncQueue.length === 0 ? 0.65 : 1,
                 }}
               >
-                {isSyncing
-                  ? "Senkronize Ediliyor..."
-                  : `Kuyruk (${localState.syncQueue.length})`}
+                {isSyncing ? "Senkronize Ediliyor..." : `Kuyruk (${localState.syncQueue.length})`}
               </button>
             </div>
           </div>
@@ -1000,11 +1009,7 @@ export function App() {
                 — Toplam {selectedRoadDetail.road.sessionCount} oturum
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedRoadId(null)}
-              className="kerteriz-btn"
-            >
+            <button type="button" onClick={() => setSelectedRoadId(null)} className="kerteriz-btn">
               Kapat
             </button>
           </div>
@@ -1178,13 +1183,32 @@ export function App() {
                     </div>
 
                     {isOpen && (
-                      <div style={{ padding: "0 12px 12px", borderTop: "1px solid var(--border-warm)" }}>
+                      <div
+                        style={{
+                          padding: "0 12px 12px",
+                          borderTop: "1px solid var(--border-warm)",
+                        }}
+                      >
                         {sessionRoads.length === 0 ? (
-                          <p style={{ margin: "10px 0 0", fontSize: 13, color: "var(--text-muted)" }}>
+                          <p
+                            style={{
+                              margin: "10px 0 0",
+                              fontSize: 13,
+                              color: "var(--text-muted)",
+                            }}
+                          >
                             Bu oturuma bağlı yol kaydı bulunamadı.
                           </p>
                         ) : (
-                          <ul style={{ listStyle: "none", padding: 0, margin: "10px 0 0", display: "grid", gap: 6 }}>
+                          <ul
+                            style={{
+                              listStyle: "none",
+                              padding: 0,
+                              margin: "10px 0 0",
+                              display: "grid",
+                              gap: 6,
+                            }}
+                          >
                             {sessionRoads.map((road) => (
                               <li
                                 key={road.roadSegmentId}
@@ -1215,8 +1239,9 @@ export function App() {
           )}
         </section>
       </div>
+
+      {typeof document !== "undefined" && createPortal(scrollButtons, document.body)}
     </main>
   );
 }
-
 export default App;
