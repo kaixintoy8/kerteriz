@@ -50,6 +50,17 @@ const AVATAR_MAP: Record<AvatarKey, string> = {
   man_2: "/illustrations/man_explorer_2.png",
 };
 
+const AVATAR_STORAGE_KEY = "kerteriz_selected_avatar_v1";
+
+function loadStoredAvatar(): AvatarKey {
+  if (typeof window === "undefined") return "woman_1";
+  const raw = window.localStorage.getItem(AVATAR_STORAGE_KEY);
+  if (raw === "woman_1" || raw === "woman_2" || raw === "man_1" || raw === "man_2") {
+    return raw;
+  }
+  return "woman_1";
+}
+
 function formatDuration(totalSeconds: number): string {
   const safeSeconds = Math.max(0, Math.floor(totalSeconds));
   const mins = Math.floor(safeSeconds / 60);
@@ -71,10 +82,8 @@ function formatDateTime(isoString?: string): string {
   });
 }
 
-
-
 export function App() {
-  const [selectedAvatar, setSelectedAvatar] = useState<AvatarKey>("woman_1");
+  const [selectedAvatar, setSelectedAvatar] = useState<AvatarKey>(() => loadStoredAvatar());
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
   const [userSession, setUserSession] = useState<AuthUserSession | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
@@ -100,6 +109,22 @@ export function App() {
 
   const accumulatedMsRef = useRef<number>(0);
   const activeSegmentStartMsRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(AVATAR_STORAGE_KEY, selectedAvatar);
+    } catch {
+      // Depolama erişim hatası yoksayılır
+    }
+  }, [selectedAvatar]);
+
+  useEffect(() => {
+    if (!highlightedSessionId) return;
+    const timer = window.setTimeout(() => {
+      setHighlightedSessionId(null);
+    }, 2800);
+    return () => window.clearTimeout(timer);
+  }, [highlightedSessionId]);
 
   function handleRenameSession(sessionId: string) {
     const target = localState.sessions.find((s) => s.id === sessionId);
@@ -247,6 +272,7 @@ export function App() {
 
     let rafId = 0;
     let timeoutId = 0;
+    let resizeObserver: ResizeObserver | null = null;
 
     rafId = requestAnimationFrame(() => {
       const container = mapContainerRef.current;
@@ -260,11 +286,19 @@ export function App() {
       timeoutId = window.setTimeout(() => {
         mapAdapterRef.current?.refreshSize();
       }, 250);
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          mapAdapterRef.current?.refreshSize();
+        });
+        resizeObserver.observe(container);
+      }
     });
 
     return () => {
       cancelAnimationFrame(rafId);
       window.clearTimeout(timeoutId);
+      resizeObserver?.disconnect();
       mapAdapterRef.current?.destroy();
       mapAdapterRef.current = null;
     };
@@ -284,6 +318,7 @@ export function App() {
           accuracyMeters: pos.coords.accuracy,
         };
         setCurrentLocation(loc);
+        mapAdapterRef.current?.refreshSize();
         mapAdapterRef.current?.renderCurrentLocation(loc, shouldCenter);
         setStatusMessage(
           `Konumun bulundu (±${Math.round(pos.coords.accuracy)} m). Yeni bir yürüyüş oturumu başlatmaya hazır.`
@@ -312,6 +347,7 @@ export function App() {
           "Ekran/sekme arka planda: Süre zaman damgasıyla devam eder, mobil tarayıcıda GPS noktaları kısıtlanabilir."
         );
       } else if (document.visibilityState === "visible" && activeSession.status === "active") {
+        mapAdapterRef.current?.refreshSize();
         setStatusMessage("Ekran tekrar aktif — süre güncellendi ve konum kaydı sürüyor.");
       }
     }
@@ -366,7 +402,6 @@ export function App() {
       stopWatchRef.current = null;
     };
   }, [activeSession]);
-
 
   useEffect(() => {
     if (!activeSession || activeSession.status !== "active") return;
@@ -512,7 +547,13 @@ export function App() {
     }
 
     return completedRoutes;
-  }, [localState.sessions, localState.pointsBySessionId, cleanPoints, localState.roadVisits, activeSession?.status]);
+  }, [
+    localState.sessions,
+    localState.pointsBySessionId,
+    cleanPoints,
+    localState.roadVisits,
+    activeSession?.status,
+  ]);
 
   useEffect(() => {
     mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
@@ -522,7 +563,7 @@ export function App() {
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localState.roadVisits]);
+  }, [userSession]);
 
   useEffect(() => {
     const lastClean = cleanPoints[cleanPoints.length - 1];
@@ -553,7 +594,7 @@ export function App() {
     setSessionCrossedRoads([]);
     setSessionTitleDraft("");
     setElapsedSeconds(0);
-    setStatusMessage("Oturum başladı — Sola veya Sağa yürüme butonlarıyla adım atabilirsin.");
+    setStatusMessage("Oturum başladı — Yön tuşları (WASD / Ok) veya GPS ile rota kaydediliyor.");
   }
 
   function handlePauseOrResume() {
@@ -769,7 +810,7 @@ export function App() {
             alt="Seçili gezgin avatarı"
             className="kerteriz-brand-avatar"
           />
-          <div>
+          <div className="kerteriz-brand-text">
             <h1 className="kerteriz-brand-title">Kerteriz</h1>
             <p className="kerteriz-brand-subtitle">Yürüyüş ve Keşif Haritası</p>
           </div>
@@ -812,7 +853,8 @@ export function App() {
                     key={av}
                     type="button"
                     onClick={() => setSelectedAvatar(av)}
-                    data-avatar={av} className={`avatar-select-btn ${selectedAvatar === av ? "active" : ""}`}
+                    data-avatar={av}
+                    className={`avatar-select-btn ${selectedAvatar === av ? "active" : ""}`}
                     style={{
                       border:
                         selectedAvatar === av
@@ -931,15 +973,13 @@ export function App() {
                   </button>
                 </>
               ) : (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleFinish}
-                    className="kerteriz-btn kerteriz-btn-danger"
-                  >
-                    Finish (Bitir)
-                  </button>
-                </>
+                <button
+                  type="button"
+                  onClick={handleFinish}
+                  className="kerteriz-btn kerteriz-btn-danger"
+                >
+                  Finish (Bitir)
+                </button>
               )}
 
               <button type="button" onClick={() => locateMe(true)} className="kerteriz-btn">
@@ -992,7 +1032,7 @@ export function App() {
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              gap: 3,
+              gap: 12,
               marginBottom: 10,
             }}
           >
@@ -1039,8 +1079,8 @@ export function App() {
           </h2>
           {coloredRoads.length === 0 ? (
             <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum başlatıp Sola/Sağa yürüme
-              butonlarıyla test edebilirsin.
+              Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum başlatıp yön tuşları veya
+              GPS ile test edebilirsin.
             </p>
           ) : (
             <div className="kerteriz-road-grid">
