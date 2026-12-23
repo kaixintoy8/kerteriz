@@ -992,7 +992,7 @@ export function App() {
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              gap: 12,
+              gap: 3,
               marginBottom: 10,
             }}
           >
