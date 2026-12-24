@@ -41,6 +41,7 @@ interface BackendSessionsResponse {
   ok?: boolean;
   sessions?: WalkingSession[];
   roadVisits?: RoadSegmentVisit[];
+  pointsBySessionId?: Record<string, GpsPoint[]>;
 }
 
 const AVATAR_MAP: Record<AvatarKey, string> = {
@@ -111,6 +112,7 @@ export function App() {
   const [localState, setLocalState] = useState<KerterizLocalState>(() => createEmptyLocalState());
   const [activeSession, setActiveSession] = useState<WalkingSession | null>(null);
   const [rawPoints, setRawPoints] = useState<GpsPoint[]>([]);
+  const [mapReady, setMapReady] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [currentLocation, setCurrentLocation] = useState<CurrentLocationMarkerInput | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("Konumun kontrol ediliyor...");
@@ -211,6 +213,30 @@ export function App() {
         const dbSessions = Array.isArray(data.sessions) ? data.sessions : [];
         const dbRoads = Array.isArray(data.roadVisits) ? data.roadVisits : [];
 
+        const dbPointsBySessionId = data.pointsBySessionId ?? {};
+
+        const mergedPointsBySessionId = {
+          ...current.pointsBySessionId,
+        };
+
+        for (const [sessionId, dbPoints] of Object.entries(dbPointsBySessionId)) {
+          const localPoints = mergedPointsBySessionId[sessionId] ?? [];
+
+          const pointsById = new Map<string, GpsPoint>();
+
+          for (const point of dbPoints) {
+            pointsById.set(point.id, point);
+          }
+
+          for (const point of localPoints) {
+            pointsById.set(point.id, point);
+          }
+
+          mergedPointsBySessionId[sessionId] = Array.from(pointsById.values()).sort(
+            (a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)
+          );
+        }
+
         const sessionById = new Map<string, WalkingSession>();
         for (const s of dbSessions) {
           sessionById.set(s.id, { ...s, synced: true });
@@ -245,6 +271,7 @@ export function App() {
           ...current,
           sessions: mergedSessions,
           roadVisits: Array.from(roadMap.values()),
+          pointsBySessionId: mergedPointsBySessionId,
         };
       });
     } catch {
@@ -258,7 +285,6 @@ export function App() {
     const stored = getStoredAuthSession();
     if (!stored) {
       setUserSession(null);
-      setLocalState(createEmptyLocalState());
       setAuthChecking(false);
       return;
     }
@@ -302,6 +328,7 @@ export function App() {
       if (!mapAdapterRef.current) {
         mapAdapterRef.current = new LeafletMapAdapter(container);
       }
+      setMapReady(true);
 
       mapAdapterRef.current.refreshSize();
       timeoutId = window.setTimeout(() => {
@@ -322,6 +349,7 @@ export function App() {
       resizeObserver?.disconnect();
       mapAdapterRef.current?.destroy();
       mapAdapterRef.current = null;
+      setMapReady(false);
     };
   }, [authChecking, userSession]);
 
@@ -587,12 +615,16 @@ export function App() {
   }, [userSession]);
 
   useEffect(() => {
-    const lastClean = cleanPoints[cleanPoints.length - 1];
-    mapAdapterRef.current?.renderRoutes(mapRoutes, lastClean);
-    if (currentLocation) {
-      mapAdapterRef.current?.renderCurrentLocation(currentLocation, false);
-    }
-  }, [mapRoutes, cleanPoints, currentLocation]);
+  if (!mapReady || !mapAdapterRef.current) return;
+
+  const lastClean = cleanPoints[cleanPoints.length - 1];
+
+  mapAdapterRef.current.renderRoutes(mapRoutes, lastClean);
+
+  if (currentLocation) {
+    mapAdapterRef.current.renderCurrentLocation(currentLocation, false);
+  }
+}, [mapReady, mapRoutes, cleanPoints, currentLocation]);
 
   function handleStart() {
     if (!userSession) return;
@@ -730,7 +762,6 @@ export function App() {
     resetTimingRefs();
     setActiveSession(null);
     setSessionCrossedRoads([]);
-    setLocalState(createEmptyLocalState());
     await logoutUser();
     setUserSession(null);
   }
