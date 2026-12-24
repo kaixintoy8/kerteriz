@@ -68,18 +68,39 @@ function formatDuration(totalSeconds: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function formatDateTime(isoString?: string): string {
+function formatSessionDate(isoString?: string): string {
   if (!isoString) return "-";
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return isoString;
-  return date.toLocaleString("tr-TR", {
+
+  return date.toLocaleDateString("tr-TR", {
     day: "2-digit",
     month: "2-digit",
     year: "numeric",
+  });
+}
+
+function formatSessionTime(isoString?: string): string {
+  if (!isoString) return "-";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+
+  return date.toLocaleTimeString("tr-TR", {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
   });
+}
+
+function formatSessionDistance(meters: number): string {
+  return meters >= 1000
+    ? `${(meters / 1000).toFixed(2).replace(".", ",")} km`
+    : `${Math.round(meters)} m`;
+}
+
+function formatShortDuration(totalSeconds: number): string {
+  const minutes = Math.floor(Math.max(0, totalSeconds) / 60);
+  return `${minutes} dk`;
 }
 
 export function App() {
@@ -738,7 +759,7 @@ export function App() {
 
   const scrollButtons = (
     <div
-      className="kerteriz-scroll-buttons"
+     className="kerteriz-scroll-buttons"
       aria-label="Sayfa içi kaydırma"
       style={{
         position: "fixed",
@@ -1063,9 +1084,14 @@ export function App() {
             <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6, fontSize: 14 }}>
               {selectedRoadDetail.passingSessions.map((sess) => (
                 <li key={sess.id}>
-                  <strong>{formatDateTime(sess.startedAt)}</strong>
-                  {sess.endedAt ? ` → ${formatDateTime(sess.endedAt)}` : ""}{" "}
-                  ({sess.distanceMeters.toFixed(0)} m, {formatDuration(sess.durationSeconds)})
+                  <strong>
+                    {formatSessionDate(sess.startedAt)} · {formatSessionTime(sess.startedAt)}
+                    {sess.endedAt ? `–${formatSessionTime(sess.endedAt)}` : ""}
+                  </strong>
+                  {" · "}
+                  {formatSessionDistance(sess.distanceMeters)}
+                  {" · "}
+                  {formatShortDuration(sess.durationSeconds)}
                 </li>
               ))}
             </ul>
