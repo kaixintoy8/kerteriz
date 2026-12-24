@@ -562,7 +562,7 @@ export function App() {
       completedRoutes.push({
         id: "active-live-route",
         points: cleanPoints,
-        color: "#3287E8",
+        color: "#7C8558",
         label: "Canlı Rota",
       });
     }
@@ -783,7 +783,7 @@ export function App() {
           height: 40,
           padding: "0 12px",
           borderRadius: 999,
-          backgroundColor: "#3287E8",
+          backgroundColor: "#7C8558",
           color: "#FFFFFF",
           border: "2px solid #FFFFFF",
           boxShadow: "0 8px 20px rgba(0, 0, 0, 0.22)",
@@ -880,7 +880,7 @@ export function App() {
                     style={{
                       border:
                         selectedAvatar === av
-                          ? "2px solid var(--brand-blue)"
+                          ? "2px solid var(--brand-terracotta)"
                           : "1px solid var(--border-warm)",
                       background: selectedAvatar === av ? "var(--bg-pink-tint)" : "#fff",
                       cursor: "pointer",
@@ -1193,7 +1193,7 @@ export function App() {
                     style={{
                       borderRadius: 12,
                       border: isHighlighted
-                        ? "2px solid var(--brand-blue)"
+                        ? "2px solid var(--brand-terracotta)"
                         : "1px solid var(--border-warm)",
                       background: "#fbf7f1",
                       overflow: "hidden",
