@@ -738,6 +738,7 @@ export function App() {
 
   const scrollButtons = (
     <div
+      className="kerteriz-scroll-buttons"
       aria-label="Sayfa içi kaydırma"
       style={{
         position: "fixed",
