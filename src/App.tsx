@@ -149,19 +149,64 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [highlightedSessionId]);
 
-  function handleRenameSession(sessionId: string) {
-    const target = localState.sessions.find((s) => s.id === sessionId);
-    const currentTitle = target?.title?.trim() || sessionId;
-    const nextTitle = window.prompt("Yeni oturum adını girin:", currentTitle);
-    if (nextTitle === null) return;
-    const trimmed = nextTitle.trim();
-    if (!trimmed) return;
+  async function handleRenameSession(sessionId: string) {
+  const target = localState.sessions.find((s) => s.id === sessionId);
+  if (!target) return;
+
+  const currentTitle = target.title?.trim() || sessionId;
+  const nextTitle = window.prompt("Yeni oturum adını girin:", currentTitle);
+
+  if (nextTitle === null) return;
+
+  const trimmed = nextTitle.trim();
+
+  if (!trimmed || trimmed.length > 100) {
+    window.alert("Oturum adı boş olamaz ve 100 karakteri geçemez.");
+    return;
+  }
+
+  const rawBase = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim();
+
+  if (!rawBase || !userSession?.token) {
+    window.alert("Sunucu bağlantısı veya kullanıcı oturumu bulunamadı.");
+    return;
+  }
+
+  const baseUrl = rawBase.replace(/\/+$/, "");
+
+  try {
+    const response = await fetch(
+      `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "PATCH",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${userSession.token}`,
+        },
+        body: JSON.stringify({ title: trimmed }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok || !data.ok) {
+      window.alert(data.error?.message || "Oturum adı kaydedilemedi.");
+      return;
+    }
 
     setLocalState((prev) => ({
       ...prev,
-      sessions: prev.sessions.map((s) => (s.id === sessionId ? { ...s, title: trimmed } : s)),
+      sessions: prev.sessions.map((s) =>
+        s.id === sessionId ? { ...s, title: trimmed } : s
+      ),
     }));
+
+    setStatusMessage("Oturum adı başarıyla kaydedildi.");
+  } catch {
+    window.alert("Sunucuya bağlanılamadı. Oturum adı kaydedilemedi.");
   }
+}
 
   function handleSelectSessionFromMap(sessionId: string) {
     setExpandedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
