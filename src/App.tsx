@@ -26,7 +26,6 @@ import {
   type CurrentLocationMarkerInput,
   type RoutePolylineInput,
 } from "./services/map/leafletMapAdapter";
-import { extractCrossedRoadsFromPoints } from "./services/map/roadMatcherService";
 import {
   getStoredAuthSession,
   logoutUser,
@@ -737,9 +736,7 @@ export function App() {
       activeDurationSeconds: finalDurationSeconds,
     });
 
-    setStatusMessage("Geçilen yollar eşleştiriliyor...");
-    const matchedRoadsFromPoints = await extractCrossedRoadsFromPoints(finalCleanPoints);
-    const allCrossedRoads = [...sessionCrossedRoads, ...matchedRoadsFromPoints];
+    const allCrossedRoads = [...sessionCrossedRoads];
 
     const uniqueMatchedRoadIds = Array.from(
       new Set(allCrossedRoads.map((r) => r.roadSegmentId).filter(Boolean))
