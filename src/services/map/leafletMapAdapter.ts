@@ -10,6 +10,23 @@ export interface RoutePolylineInput {
   roadSegmentIds?: string[];
   label?: string;
 }
+export type RoadGeometryCoordinates =
+  | {
+      type: "LineString";
+      coordinates: number[][];
+    }
+  | {
+      type: "MultiLineString";
+      coordinates: number[][][];
+    };
+
+export interface RoadGeometryInput {
+  roadSegmentId: string;
+  roadName?: string;
+  sessionCount: number;
+  geometry: RoadGeometryCoordinates;
+  color: string;
+}
 
 export interface CurrentLocationMarkerInput {
   latitude: number;
@@ -21,6 +38,7 @@ export class LeafletMapAdapter {
   private map: L.Map;
   private tileLayer: L.GridLayer;
   private routeLayerGroup: L.LayerGroup;
+  private roadLayerGroup: L.LayerGroup;
   private locationLayerGroup: L.LayerGroup;
   private resizeObserver: ResizeObserver | null = null;
   private onRouteSelect?: (route: RoutePolylineInput) => void;
@@ -72,6 +90,7 @@ export class LeafletMapAdapter {
     this.tileLayer.addTo(this.map);
 
     this.routeLayerGroup = L.layerGroup().addTo(this.map);
+    this.roadLayerGroup = L.layerGroup().addTo(this.map);
     this.locationLayerGroup = L.layerGroup().addTo(this.map);
 
     const refresh = () => {
@@ -131,6 +150,40 @@ export class LeafletMapAdapter {
       this.map.setView([location.latitude, location.longitude], Math.max(this.map.getZoom(), 15), {
         animate: false,
       });
+    }
+  }
+    public renderRoadGeometries(roads: RoadGeometryInput[]): void {
+      this.roadLayerGroup.clearLayers();
+
+    for (const road of roads) {
+      const lineSets =
+        road.geometry.type === "LineString"
+          ? [road.geometry.coordinates]
+          : road.geometry.coordinates;
+
+      for (const coords of lineSets) {
+        if (coords.length < 2) continue;
+
+        const latLngs: L.LatLngExpression[] = coords.map(([lng, lat]) => [
+          lat,
+          lng,
+        ]);
+
+        const line = L.polyline(latLngs, {
+          color: road.color,
+          weight: 6,
+          opacity: 0.95,
+          lineCap: "round",
+          lineJoin: "round",
+        });
+
+        line.bindTooltip(
+          `${road.roadName ?? "Yol"} (${road.sessionCount} geçiş)`
+        );
+
+        line.addTo(this.roadLayerGroup);
+        line.bringToFront();
+      }
     }
   }
 

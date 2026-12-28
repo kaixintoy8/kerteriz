@@ -25,6 +25,7 @@ import {
   LeafletMapAdapter,
   type CurrentLocationMarkerInput,
   type RoutePolylineInput,
+  type RoadGeometryInput,
 } from "./services/map/leafletMapAdapter";
 import {
   getStoredAuthSession,
@@ -36,10 +37,26 @@ import { AuthScreen } from "./presentation/components/AuthScreen";
 
 type AvatarKey = "woman_1" | "woman_2" | "man_1" | "man_2";
 
+
+interface RoadGeometry {
+  roadSegmentId: string;
+  roadName?: string;
+  geometry:
+    | {
+        type: "LineString";
+        coordinates: number[][];
+      }
+    | {
+        type: "MultiLineString";
+        coordinates: number[][][];
+      };
+}
+
 interface BackendSessionsResponse {
   ok?: boolean;
   sessions?: WalkingSession[];
   roadVisits?: RoadSegmentVisit[];
+  roadGeometries?: RoadGeometry[];
   pointsBySessionId?: Record<string, GpsPoint[]>;
 }
 
@@ -109,6 +126,7 @@ export function App() {
   const [userSession, setUserSession] = useState<AuthUserSession | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [localState, setLocalState] = useState<KerterizLocalState>(() => createEmptyLocalState());
+  const [roadGeometries, setRoadGeometries] = useState<RoadGeometry[]>([]);
   const [activeSession, setActiveSession] = useState<WalkingSession | null>(null);
   const [rawPoints, setRawPoints] = useState<GpsPoint[]>([]);
   const [mapReady, setMapReady] = useState(false);
@@ -249,8 +267,11 @@ export function App() {
       );
       if (!res.ok) return;
 
+      
       const data = (await res.json()) as BackendSessionsResponse;
       if (!data.ok) return;
+
+      setRoadGeometries(data.roadGeometries ?? []);
 
       setLocalState((prev) => {
         const current = prev.sessions.length > 0 ? prev : baseLocal;
@@ -589,31 +610,35 @@ export function App() {
     };
   }, [selectedRoadId, localState.roadVisits, localState.sessions]);
 
-  const mapRoutes: RoutePolylineInput[] = useMemo(() => {
+  const mapRoadGeometries: RoadGeometryInput[] = useMemo(() => {
     const roadCountById = new Map<string, number>();
+
     for (const road of localState.roadVisits) {
       roadCountById.set(road.roadSegmentId, road.sessionCount);
     }
 
+    return roadGeometries.map((road) => {
+      const sessionCount = roadCountById.get(road.roadSegmentId) ?? 1;
+      const visualState = getRoadVisualState(sessionCount);
+
+      return {
+        ...road,
+        sessionCount,
+        color: visualState.color,
+      };
+    });
+  }, [roadGeometries, localState.roadVisits]);
+  
+    const mapRoutes: RoutePolylineInput[] = useMemo(() => {
     const completedRoutes: RoutePolylineInput[] = localState.sessions.map((session) => {
       const pts = localState.pointsBySessionId[session.id] ?? [];
-      const ownRoadIds = session.matchedRoadIds ?? [];
-      const ownCounts = ownRoadIds
-        .map((id) => roadCountById.get(id))
-        .filter((count): count is number => typeof count === "number");
-      const sessionRoadCount = ownCounts.length > 0 ? Math.max(...ownCounts) : 1;
-      const firstMatchedRoad = ownRoadIds
-        .map((id) => localState.roadVisits.find((r) => r.roadSegmentId === id))
-        .find(Boolean);
-      const visualState = getRoadVisualState(sessionRoadCount);
+
       return {
         id: session.id,
         points: pts,
-        color: visualState.color,
-        roadSegmentIds: ownRoadIds,
-        label: firstMatchedRoad?.roadName
-          ? `${firstMatchedRoad.roadName} (${visualState.colorName})`
-          : `${session.id} (${visualState.colorName})`,
+        color: "#7C8558",
+        roadSegmentIds: session.matchedRoadIds ?? [],
+        label: session.title || session.id,
       };
     });
 
@@ -627,13 +652,7 @@ export function App() {
     }
 
     return completedRoutes;
-  }, [
-    localState.sessions,
-    localState.pointsBySessionId,
-    cleanPoints,
-    localState.roadVisits,
-    activeSession?.status,
-  ]);
+  }, [localState.sessions, localState.pointsBySessionId, activeSession, cleanPoints]);
 
   useEffect(() => {
     mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
@@ -652,10 +671,13 @@ export function App() {
 
   mapAdapterRef.current.renderRoutes(mapRoutes, lastClean);
 
+  mapAdapterRef.current.renderRoadGeometries(mapRoadGeometries);
+
   if (currentLocation) {
     mapAdapterRef.current.renderCurrentLocation(currentLocation, false);
   }
-}, [mapReady, mapRoutes, cleanPoints, currentLocation]);
+
+}, [mapReady, mapRoutes, mapRoadGeometries, cleanPoints, currentLocation]);
 
   function handleStart() {
     if (!userSession) return;
