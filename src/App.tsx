@@ -298,23 +298,10 @@ export function App() {
           b.startedAt.localeCompare(a.startedAt)
         );
 
-        const roadMap = new Map<string, RoadSegmentVisit>();
-        for (const localR of current.roadVisits) {
-          roadMap.set(localR.roadSegmentId, localR);
-        }
-        for (const dbR of dbRoads) {
-          const existingLocal = roadMap.get(dbR.roadSegmentId);
-          roadMap.set(dbR.roadSegmentId, {
-            roadSegmentId: dbR.roadSegmentId,
-            roadName: dbR.roadName ?? existingLocal?.roadName,
-            sessionCount: Math.max(dbR.sessionCount, existingLocal?.sessionCount ?? 0),
-          });
-        }
-
         return {
           ...current,
           sessions: mergedSessions,
-          roadVisits: Array.from(roadMap.values()),
+          roadVisits: dbRoads,
           pointsBySessionId: mergedPointsBySessionId,
         };
       });

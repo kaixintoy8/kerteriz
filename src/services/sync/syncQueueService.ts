@@ -43,7 +43,9 @@ export function createBackendPushHandler(
         userId: session?.userId ?? userId,
         session,
         points,
-        matchedRoads: roadVisits.map((r) => ({
+      matchedRoads: roadVisits
+        .filter((r) => session?.matchedRoadIds?.includes(r.roadSegmentId))
+        .map((r) => ({
           roadSegmentId: r.roadSegmentId,
           roadName: r.roadName,
         })),
