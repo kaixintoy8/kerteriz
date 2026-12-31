@@ -152,40 +152,50 @@ export class LeafletMapAdapter {
       });
     }
   }
-    public renderRoadGeometries(roads: RoadGeometryInput[]): void {
-      this.roadLayerGroup.clearLayers();
+    
+public renderRoadGeometries(
+  roads: RoadGeometryInput[],
+  selectedRoadId?: string | null
+): void {
+  this.roadLayerGroup.clearLayers();
 
-    for (const road of roads) {
-      const lineSets =
-        road.geometry.type === "LineString"
-          ? [road.geometry.coordinates]
-          : road.geometry.coordinates;
+  for (const road of roads) {
+    const isSelected = selectedRoadId === road.roadSegmentId;
+    const hasSelection = Boolean(selectedRoadId);
 
-      for (const coords of lineSets) {
-        if (coords.length < 2) continue;
+    const lineSets =
+      road.geometry.type === "LineString"
+        ? [road.geometry.coordinates]
+        : road.geometry.coordinates;
 
-        const latLngs: L.LatLngExpression[] = coords.map(([lng, lat]) => [
-          lat,
-          lng,
-        ]);
+    for (const coords of lineSets) {
+      if (coords.length < 2) continue;
 
-        const line = L.polyline(latLngs, {
-          color: road.color,
-          weight: 6,
-          opacity: 0.95,
-          lineCap: "round",
-          lineJoin: "round",
-        });
+      const latLngs: L.LatLngExpression[] = coords.map(([lng, lat]) => [
+        lat,
+        lng,
+      ]);
 
-        line.bindTooltip(
-          `${road.roadName ?? "Yol"} (${road.sessionCount} geçiş)`
-        );
+      const line = L.polyline(latLngs, {
+        color: road.color,
+        weight: isSelected ? 10 : 6,
+        opacity: isSelected ? 1 : hasSelection ? 0.35 : 0.95,
+        lineCap: "round",
+        lineJoin: "round",
+      });
 
-        line.addTo(this.roadLayerGroup);
+      line.bindTooltip(
+        `${road.roadName ?? "Yol"} (${road.sessionCount} geçiş)`
+      );
+
+      line.addTo(this.roadLayerGroup);
+
+      if (isSelected) {
         line.bringToFront();
       }
     }
   }
+}
 
   public renderRoutes(routes: RoutePolylineInput[], focusLastPoint?: GpsPoint): void {
     this.routeLayerGroup.clearLayers();

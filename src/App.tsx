@@ -34,6 +34,7 @@ import {
 } from "./services/auth/authService";
 import "./styles/kerteriz-theme.css";
 import { AuthScreen } from "./presentation/components/AuthScreen";
+import TurkeyDiscoveryMap from "./presentation/components/TurkeyDiscoveryMap";
 
 type AvatarKey = "woman_1" | "woman_2" | "man_1" | "man_2";
 
@@ -68,6 +69,7 @@ const AVATAR_MAP: Record<AvatarKey, string> = {
 };
 
 const AVATAR_STORAGE_KEY = "kerteriz_selected_avatar_v1";
+type AppPage = "home" | "roads" | "history" | "profile";
 
 function loadStoredAvatar(): AvatarKey {
   if (typeof window === "undefined") return "woman_1";
@@ -83,6 +85,22 @@ function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(safeSeconds / 60);
   const secs = safeSeconds % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatReadableDuration(totalSeconds: number): string {
+  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
+
+  const hours = Math.floor(safeSeconds / 3600);
+  const minutes = Math.floor((safeSeconds % 3600) / 60);
+  const seconds = safeSeconds % 60;
+
+  const parts: string[] = [];
+
+  if (hours > 0) parts.push(`${hours} sa`);
+  if (minutes > 0) parts.push(`${minutes} dk`);
+  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} sn`);
+
+  return parts.join(" ");
 }
 
 function formatSessionDate(isoString?: string): string {
@@ -119,10 +137,33 @@ function formatShortDuration(totalSeconds: number): string {
   const minutes = Math.floor(Math.max(0, totalSeconds) / 60);
   return `${minutes} dk`;
 }
+function calculateDistanceBetweenCoordinates(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const earthRadius = 6371000;
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+
+  const latDifference = toRadians(lat2 - lat1);
+  const lonDifference = toRadians(lon2 - lon1);
+
+  const a =
+    Math.sin(latDifference / 2) ** 2 +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(lonDifference / 2) ** 2;
+
+  return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 export function App() {
   const [selectedAvatar, setSelectedAvatar] = useState<AvatarKey>(() => loadStoredAvatar());
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
+  const [activePage, setActivePage] = useState<AppPage>("home");
+  const [selectedHomeRouteId, setSelectedHomeRouteId] = useState<string | null>(null);
+  const [selectedHistorySessionId, setSelectedHistorySessionId] = useState<string | null>(null);
   const [userSession, setUserSession] = useState<AuthUserSession | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [localState, setLocalState] = useState<KerterizLocalState>(() => createEmptyLocalState());
@@ -226,15 +267,24 @@ export function App() {
 }
 
   function handleSelectSessionFromMap(sessionId: string) {
+    setActivePage("history");
+    setSelectedHistorySessionId(sessionId);
     setExpandedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
     setHighlightedSessionId(sessionId);
-    window.requestAnimationFrame(() => {
-      sessionCardRefs.current[sessionId]?.scrollIntoView({
+  }
+
+  useEffect(() => {
+    if (activePage !== "history" || !selectedHistorySessionId) return;
+
+    const frameId = window.requestAnimationFrame(() => {
+      sessionCardRefs.current[selectedHistorySessionId]?.scrollIntoView({
         behavior: "smooth",
         block: "nearest",
       });
     });
-  }
+
+  return () => window.cancelAnimationFrame(frameId);
+}, [activePage, selectedHistorySessionId]);
 
   function computeTotalElapsedSeconds(nowMs: number = Date.now()): number {
     const runningMs =
@@ -366,44 +416,49 @@ export function App() {
     saveLocalState(localState, userSession.userId);
   }, [localState, userSession]);
 
-  useEffect(() => {
-    if (authChecking || !userSession) return;
+useEffect(() => {
+  if (authChecking || !userSession) return;
 
-    let rafId = 0;
-    let timeoutId = 0;
-    let resizeObserver: ResizeObserver | null = null;
+  let rafId = 0;
+  let timeoutId = 0;
+  let resizeObserver: ResizeObserver | null = null;
 
-    rafId = requestAnimationFrame(() => {
-      const container = mapContainerRef.current;
-      if (!container) return;
+  rafId = requestAnimationFrame(() => {
+    const container = mapContainerRef.current;
+    if (!container) return;
 
-      if (!mapAdapterRef.current) {
-        mapAdapterRef.current = new LeafletMapAdapter(container);
-      }
-      setMapReady(true);
+    if (!mapAdapterRef.current) {
+      mapAdapterRef.current = new LeafletMapAdapter(container);
+    }
 
-      mapAdapterRef.current.refreshSize();
-      timeoutId = window.setTimeout(() => {
+    setMapReady(true);
+
+    mapAdapterRef.current.refreshSize();
+
+    timeoutId = window.setTimeout(() => {
+      mapAdapterRef.current?.refreshSize();
+    }, 250);
+
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
         mapAdapterRef.current?.refreshSize();
-      }, 250);
+      });
 
-      if (typeof ResizeObserver !== "undefined") {
-        resizeObserver = new ResizeObserver(() => {
-          mapAdapterRef.current?.refreshSize();
-        });
-        resizeObserver.observe(container);
-      }
-    });
+      resizeObserver.observe(container);
+    }
+  });
 
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.clearTimeout(timeoutId);
-      resizeObserver?.disconnect();
-      mapAdapterRef.current?.destroy();
-      mapAdapterRef.current = null;
-      setMapReady(false);
-    };
-  }, [authChecking, userSession]);
+  return () => {
+    cancelAnimationFrame(rafId);
+    window.clearTimeout(timeoutId);
+    resizeObserver?.disconnect();
+
+    mapAdapterRef.current?.destroy();
+    mapAdapterRef.current = null;
+
+    setMapReady(false);
+  };
+}, [authChecking, userSession]);
 
   function locateMe(shouldCenter = true) {
     if (!isGeolocationSupported()) {
@@ -586,6 +641,41 @@ export function App() {
     [cleanPoints]
   );
 
+  const nearbyHistoricalRoutes = useMemo(() => {
+  if (!currentLocation) return [];
+
+  return localState.sessions
+    .filter((session) => session.status === "completed")
+    .map((session) => {
+      const points = localState.pointsBySessionId[session.id] ?? [];
+
+      if (points.length === 0) return null;
+
+      let nearestDistance = Infinity;
+
+      for (const point of points) {
+        const distance = calculateDistanceBetweenCoordinates(
+          currentLocation.latitude,
+          currentLocation.longitude,
+          point.latitude,
+          point.longitude
+        );
+
+        nearestDistance = Math.min(nearestDistance, distance);
+      }
+
+      return {
+        session,
+        distanceFromUser: nearestDistance,
+      };
+    })
+    .filter(
+      (item): item is NonNullable<typeof item> => item !== null
+    )
+    .sort((a, b) => a.distanceFromUser - b.distanceFromUser)
+    .slice(0, 3);
+}, [currentLocation, localState.sessions, localState.pointsBySessionId]);
+
   const coloredRoads: ColoredRoadSegment[] = useMemo(() => {
     return localState.roadVisits.map((visit: RoadSegmentVisit) => ({
       ...visit,
@@ -629,30 +719,57 @@ export function App() {
     });
   }, [roadGeometries, localState.roadVisits]);
   
-    const mapRoutes: RoutePolylineInput[] = useMemo(() => {
-    const completedRoutes: RoutePolylineInput[] = localState.sessions.map((session) => {
-      const pts = localState.pointsBySessionId[session.id] ?? [];
+const mapRoutes: RoutePolylineInput[] = useMemo(() => {
+  const selectedSessionId =
+    activePage === "home"
+      ? selectedHomeRouteId
+      : activePage === "history"
+        ? selectedHistorySessionId
+        : null;
 
-      return {
+  const selectedRoute: RoutePolylineInput[] = [];
+
+  if (selectedSessionId) {
+    const session = localState.sessions.find(
+      (item) => item.id === selectedSessionId
+    );
+
+    const points = localState.pointsBySessionId[selectedSessionId] ?? [];
+
+    if (session && points.length >= 2) {
+      selectedRoute.push({
         id: session.id,
-        points: pts,
+        points,
         color: "#7C8558",
         roadSegmentIds: session.matchedRoadIds ?? [],
         label: session.title || session.id,
-      };
-    });
-
-    if (activeSession?.status === "active" && cleanPoints.length >= 3) {
-      completedRoutes.push({
-        id: "active-live-route",
-        points: cleanPoints,
-        color: "#7C8558",
-        label: "Canlı Rota",
       });
     }
+  }
 
-    return completedRoutes;
-  }, [localState.sessions, localState.pointsBySessionId, activeSession, cleanPoints]);
+  if (
+    activePage === "home" &&
+    activeSession?.status === "active" &&
+    cleanPoints.length >= 3
+  ) {
+    selectedRoute.push({
+      id: "active-live-route",
+      points: cleanPoints,
+      color: "#7C8558",
+      label: "Canlı Rota",
+    });
+  }
+
+  return selectedRoute;
+}, [
+  activePage,
+  selectedHomeRouteId,
+  selectedHistorySessionId,
+  localState.sessions,
+  localState.pointsBySessionId,
+  activeSession,
+  cleanPoints,
+]);
 
   useEffect(() => {
     mapAdapterRef.current?.setOnRouteSelect((clickedRoute) => {
@@ -667,17 +784,41 @@ export function App() {
   useEffect(() => {
   if (!mapReady || !mapAdapterRef.current) return;
 
-  const lastClean = cleanPoints[cleanPoints.length - 1];
+  const lastClean =
+    activePage === "home" && activeSession?.status === "active"
+      ? cleanPoints[cleanPoints.length - 1]
+      : undefined;
 
   mapAdapterRef.current.renderRoutes(mapRoutes, lastClean);
 
-  mapAdapterRef.current.renderRoadGeometries(mapRoadGeometries);
+  mapAdapterRef.current.renderRoadGeometries(
+    activePage === "roads" ? mapRoadGeometries : [],
+    activePage === "roads" ? selectedRoadId : null
+  );
 
   if (currentLocation) {
     mapAdapterRef.current.renderCurrentLocation(currentLocation, false);
+  } else {
+    mapAdapterRef.current.renderCurrentLocation(null, false);
   }
+}, [
+  mapReady,
+  activePage,
+  activeSession,
+  mapRoutes,
+  mapRoadGeometries,
+  selectedRoadId,
+  cleanPoints,
+  currentLocation,
+]);
 
-}, [mapReady, mapRoutes, mapRoadGeometries, cleanPoints, currentLocation]);
+useEffect(() => {
+  const frameId = window.requestAnimationFrame(() => {
+    mapAdapterRef.current?.refreshSize();
+  });
+
+  return () => window.cancelAnimationFrame(frameId);
+}, [activePage]);
 
   function handleStart() {
     if (!userSession) return;
@@ -905,6 +1046,7 @@ export function App() {
     </div>
   );
 
+  
   return (
     <main id="durum" className="kerteriz-shell">
       <header className="kerteriz-topbar kerteriz-topbar-compact">
@@ -920,11 +1062,50 @@ export function App() {
           </div>
         </div>
 
-        <nav className="kerteriz-nav-inline" aria-label="Bölümler">
-          <a href="#durum">Durum</a>
-          <a href="#harita">Konum</a>
-          <a href="#yollar">Kerteriz</a>
-          <a href="#gecmis">Geçmiş</a>
+        <nav className="kerteriz-nav-inline" aria-label="Ana menü">
+          <button
+            type="button"
+            className={activePage === "home" ? "active" : ""}
+            onClick={() => {
+              setActivePage("home");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Ana Sayfa
+          </button>
+
+          <button
+            type="button"
+            className={activePage === "roads" ? "active" : ""}
+            onClick={() => {
+              setActivePage("roads");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Keşfedilen Yollar
+          </button>
+
+          <button
+            type="button"
+            className={activePage === "history" ? "active" : ""}
+            onClick={() => {
+              setActivePage("history");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Geçmiş
+          </button>
+
+          <button
+            type="button"
+            className={activePage === "profile" ? "active" : ""}
+            onClick={() => {
+              setActivePage("profile");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            Profil
+          </button>
         </nav>
 
         <div className="kerteriz-user-box">
@@ -935,176 +1116,212 @@ export function App() {
         </div>
       </header>
 
-      <div className="kerteriz-main-grid">
-        <div className="kerteriz-left-col">
-          <section className="kerteriz-hero-card">
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 12,
-                gap: 8,
-                flexWrap: "wrap",
-              }}
-            >
-              <span style={{ fontSize: 13, fontWeight: 700, color: "var(--text-muted)" }}>
-                Karakter Seçimi:
-              </span>
-              <div style={{ display: "flex", gap: 6 }}>
-                {(["woman_1", "woman_2", "man_1", "man_2"] as const).map((av) => (
-                  <button
-                    key={av}
-                    type="button"
-                    onClick={() => setSelectedAvatar(av)}
-                    data-avatar={av}
-                    className={`avatar-select-btn ${selectedAvatar === av ? "active" : ""}`}
-                    style={{
-                      border:
-                        selectedAvatar === av
-                          ? "2px solid var(--brand-terracotta)"
-                          : "1px solid var(--border-warm)",
-                      background: selectedAvatar === av ? "var(--bg-pink-tint)" : "#fff",
-                      cursor: "pointer",
-                    }}
-                  >
-                    <img src={AVATAR_MAP[av]} alt={av} />
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div
-              className="kerteriz-hero-frame"
-              style={{
-                backgroundImage: "url('/illustrations/background_trail.png')",
-                backgroundSize: "cover",
-                backgroundPosition: "center",
-                height: 250,
-                borderRadius: 14,
-                border: "1px solid var(--border-warm)",
-                position: "relative",
-                overflow: "hidden",
-                display: "flex",
-                justifyContent: "center",
-                alignItems: "flex-end",
-                paddingBottom: 6,
-              }}
-            >
-              <img
-                src={AVATAR_MAP[selectedAvatar]}
-                alt="Keşif Karakteri"
-                className="kerteriz-hero-img"
+      <div className={`kerteriz-page-layout kerteriz-page-${activePage}`}>
+        {activePage === "home" && (
+          <section className="kerteriz-home-intro">
+            <section className="kerteriz-hero-card">
+              <div
                 style={{
-                  maxHeight: 210,
-                  zIndex: 2,
-                  filter: "drop-shadow(0px 4px 8px rgba(36, 33, 30, 0.18))",
-                  pointerEvents: "none",
-                }}
-              />
-            </div>
-
-            <h2 style={{ margin: "10px 0 0", fontSize: 18, fontWeight: 700 }}>
-              Keşfetmeye Hazır mısın?
-            </h2>
-            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted)" }}>
-              {statusMessage}
-            </p>
-          </section>
-
-          <section className="kerteriz-kpi-grid" aria-label="Oturum metrikleri">
-            <div className="kerteriz-kpi-card">
-              <div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Durum</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {activeSession ? activeSession.status.toUpperCase() : "IDLE"}
-                </div>
-              </div>
-              <img src="/illustrations/icon-coffe.png" alt="Durum" className="kerteriz-kpi-icon" />
-            </div>
-
-            <div className="kerteriz-kpi-card">
-              <div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Süre</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {formatDuration(elapsedSeconds)}
-                </div>
-              </div>
-              <img src="/illustrations/icon-compass.png" alt="Süre" className="kerteriz-kpi-icon" />
-            </div>
-
-            <div className="kerteriz-kpi-card">
-              <div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Temiz Mesafe</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {liveDistanceMeters.toFixed(0)} m
-                </div>
-              </div>
-              <img src="/illustrations/icon-boots.png" alt="Mesafe" className="kerteriz-kpi-icon" />
-            </div>
-
-            <div className="kerteriz-kpi-card">
-              <div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)" }}>Geçerli GPS Noktası</div>
-                <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
-                  {cleanPoints.length} / {rawPoints.length}
-                </div>
-              </div>
-              <img src="/illustrations/icon-signpost.png" alt="GPS" className="kerteriz-kpi-icon" />
-            </div>
-          </section>
-        </div>
-
-        <div id="harita" className="kerteriz-right-col">
-          <div className="kerteriz-action-bar">
-            <div className="kerteriz-action-group">
-              {!activeSession ? (
-                <>
-                  <input
-                    type="text"
-                    value={sessionTitleDraft}
-                    onChange={(e) => setSessionTitleDraft(e.target.value)}
-                    placeholder="Oturum adı (opsiyonel)"
-                    className="kerteriz-btn"
-                    style={{ minWidth: 185, cursor: "text" }}
-                  />
-                  <button
-                    type="button"
-                    onClick={handleStart}
-                    className="kerteriz-btn kerteriz-btn-primary"
-                  >
-                    Start (Yürüyüş Başlat)
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleFinish}
-                  className="kerteriz-btn kerteriz-btn-danger"
-                >
-                  Finish (Bitir)
-                </button>
-              )}
-
-              <button type="button" onClick={() => locateMe(true)} className="kerteriz-btn">
-                Konumuma Git
-              </button>
-            </div>
-
-            <div className="kerteriz-action-group kerteriz-queue-group">
-              <button
-                type="button"
-                onClick={handleSyncQueue}
-                disabled={isSyncing || localState.syncQueue.length === 0}
-                className="kerteriz-btn"
-                style={{
-                  opacity: isSyncing || localState.syncQueue.length === 0 ? 0.65 : 1,
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  marginBottom: 12,
+                  gap: 8,
+                  flexWrap: "wrap",
                 }}
               >
-                {isSyncing ? "Senkronize Ediliyor..." : `Kuyruk (${localState.syncQueue.length})`}
-              </button>
+                <span
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  Karakter Seçimi:
+                </span>
+
+                <div style={{ display: "flex", gap: 6 }}>
+                  {(["woman_1", "woman_2", "man_1", "man_2"] as const).map((av) => (
+                    <button
+                      key={av}
+                      type="button"
+                      onClick={() => setSelectedAvatar(av)}
+                      data-avatar={av}
+                      className={`avatar-select-btn ${
+                        selectedAvatar === av ? "active" : ""
+                      }`}
+                      style={{
+                        border:
+                          selectedAvatar === av
+                            ? "2px solid var(--brand-terracotta)"
+                            : "1px solid var(--border-warm)",
+                        background:
+                          selectedAvatar === av
+                            ? "var(--bg-pink-tint)"
+                            : "#fff",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <img src={AVATAR_MAP[av]} alt={av} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div
+                className="kerteriz-hero-frame"
+                style={{
+                  backgroundImage: "url('/illustrations/background_trail.png')",
+                  backgroundSize: "cover",
+                  backgroundPosition: "center",
+                  height: 250,
+                  borderRadius: 14,
+                  border: "1px solid var(--border-warm)",
+                  position: "relative",
+                  overflow: "hidden",
+                  display: "flex",
+                  justifyContent: "center",
+                  alignItems: "flex-end",
+                  paddingBottom: 6,
+                }}
+              >
+                <img
+                  src={AVATAR_MAP[selectedAvatar]}
+                  alt="Keşif Karakteri"
+                  className="kerteriz-hero-img"
+                  style={{
+                    maxHeight: 210,
+                    zIndex: 2,
+                    filter: "drop-shadow(0px 4px 8px rgba(36, 33, 30, 0.18))",
+                    pointerEvents: "none",
+                  }}
+                />
+              </div>
+
+              <h2 style={{ margin: "10px 0 0", fontSize: 18, fontWeight: 700 }}>
+                Keşfetmeye Hazır mısın?
+              </h2>
+              <p
+                style={{
+                  margin: "4px 0 0",
+                  fontSize: 13,
+                  color: "var(--text-muted)",
+                }}
+              >
+                {statusMessage}
+              </p>
+            </section>
+
+            <section className="kerteriz-kpi-grid" aria-label="Oturum metrikleri">
+              <div className="kerteriz-kpi-card">
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Durum
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                    {activeSession ? activeSession.status.toUpperCase() : "IDLE"}
+                  </div>
+                </div>
+                <img
+                  src="/illustrations/icon-coffe.png"
+                  alt="Durum"
+                  className="kerteriz-kpi-icon"
+                />
+              </div>
+
+              <div className="kerteriz-kpi-card">
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Süre
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                    {formatDuration(elapsedSeconds)}
+                  </div>
+                </div>
+                <img
+                  src="/illustrations/icon-compass.png"
+                  alt="Süre"
+                  className="kerteriz-kpi-icon"
+                />
+              </div>
+
+              <div className="kerteriz-kpi-card">
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Temiz Mesafe
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                    {liveDistanceMeters.toFixed(0)} m
+                  </div>
+                </div>
+                <img
+                  src="/illustrations/icon-boots.png"
+                  alt="Mesafe"
+                  className="kerteriz-kpi-icon"
+                />
+              </div>
+
+              <div className="kerteriz-kpi-card">
+                <div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                    Geçerli GPS Noktası
+                  </div>
+                  <div style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                    {cleanPoints.length} / {rawPoints.length}
+                  </div>
+                </div>
+                <img
+                  src="/illustrations/icon-signpost.png"
+                  alt="GPS"
+                  className="kerteriz-kpi-icon"
+                />
+              </div>
+            </section>
+          </section>
+        )}
+
+        <section className="kerteriz-map-area" id="harita">
+          {activePage === "home" && (
+            <div className="kerteriz-action-bar">
+              <div className="kerteriz-action-group">
+                {!activeSession ? (
+                  <>
+                    <input
+                      type="text"
+                      value={sessionTitleDraft}
+                      onChange={(e) => setSessionTitleDraft(e.target.value)}
+                      placeholder="Oturum adı (opsiyonel)"
+                      className="kerteriz-btn"
+                      style={{ minWidth: 185, cursor: "text" }}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleStart}
+                      className="kerteriz-btn kerteriz-btn-primary"
+                    >
+                      Start (Yürüyüş Başlat)
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleFinish}
+                    className="kerteriz-btn kerteriz-btn-danger"
+                  >
+                    Finish (Bitir)
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => locateMe(true)}
+                  className="kerteriz-btn"
+                >
+                  Konumuma Git
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <section className="kerteriz-map-card">
             <div
@@ -1120,276 +1337,541 @@ export function App() {
               }}
             />
           </section>
-        </div>
-      </div>
+        </section>
 
-      {selectedRoadDetail && (
-        <section
-          className="kerteriz-panel"
-          style={{
-            marginBottom: 18,
-            borderLeft: `6px solid ${selectedRoadDetail.visual.color}`,
-          }}
-        >
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              marginBottom: 10,
-            }}
-          >
-            <div>
+        {activePage === "home" && (
+          <section className="kerteriz-nearby-panel kerteriz-panel">
+            <div style={{ marginBottom: 12 }}>
               <h2 style={{ margin: 0, fontSize: 18 }}>
-                Yol Geçiş Geçmişi:{" "}
-                {selectedRoadDetail.road.roadName ?? selectedRoadDetail.road.roadSegmentId}
+                Yakınındaki Keşifler
               </h2>
-              <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted)" }}>
-                Durum:{" "}
-                <strong style={{ color: selectedRoadDetail.visual.color }}>
-                  {selectedRoadDetail.visual.colorName} ({selectedRoadDetail.visual.color})
-                </strong>{" "}
-                — Toplam {selectedRoadDetail.road.sessionCount} oturum
+              <p
+                style={{
+                  margin: "4px 0 0",
+                  fontSize: 13,
+                  color: "var(--text-muted)",
+                }}
+              >
+                Konumuna en yakın üç eski yürüyüş rotası.
               </p>
             </div>
-            <button type="button" onClick={() => setSelectedRoadId(null)} className="kerteriz-btn">
-              Kapat
-            </button>
-          </div>
 
-          {selectedRoadDetail.passingSessions.length === 0 ? (
-            <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
-              Bu yola ait oturum zaman kaydı bulunamadı.
-            </p>
-          ) : (
-            <ul style={{ margin: 0, paddingLeft: 18, display: "grid", gap: 6, fontSize: 14 }}>
-              {selectedRoadDetail.passingSessions.map((sess) => (
-                <li key={sess.id}>
-                  <strong>
-                    {formatSessionDate(sess.startedAt)} · {formatSessionTime(sess.startedAt)}
-                    {sess.endedAt ? `–${formatSessionTime(sess.endedAt)}` : ""}
-                  </strong>
-                  {" · "}
-                  {formatSessionDistance(sess.distanceMeters)}
-                  {" · "}
-                  {formatShortDuration(sess.durationSeconds)}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+            {!currentLocation ? (
+              <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 13 }}>
+                Yakınındaki rotaları görmek için konumunu aç.
+              </p>
+            ) : nearbyHistoricalRoutes.length === 0 ? (
+              <p style={{ margin: 0, color: "var(--text-muted)", fontSize: 13 }}>
+                Henüz gösterilebilecek tamamlanmış bir yürüyüş rotası yok.
+              </p>
+            ) : (
+              <div className="kerteriz-nearby-grid">
+                {nearbyHistoricalRoutes.map(({ session, distanceFromUser }) => {
+                  const isSelected = selectedHomeRouteId === session.id;
 
-      <div className="kerteriz-bottom-grid">
-        <section id="yollar" className="kerteriz-panel">
-          <h2 style={{ margin: "0 0 12px", fontSize: 18 }}>
-            Keşfedilen Yollar (Oturum Sıklığı)
-          </h2>
-          {coloredRoads.length === 0 ? (
-            <p style={{ margin: 0, color: "var(--text-muted)" }}>
-              Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum başlatıp yön tuşları veya
-              GPS ile test edebilirsin.
-            </p>
-          ) : (
-            <div className="kerteriz-road-grid">
-              {coloredRoads.map((road) => (
-                <button
-                  key={road.roadSegmentId}
-                  type="button"
-                  onClick={() => setSelectedRoadId(road.roadSegmentId)}
-                  className="kerteriz-road-chip"
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, textAlign: "left" }}>
-                    <img
-                      src="/illustrations/icon-signpost.png"
-                      alt=""
-                      className="kerteriz-badge-img"
-                    />
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 14 }}>
-                        {road.roadName ?? road.roadSegmentId}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        ({road.sessionCount} oturum)
-                      </div>
-                    </div>
-                  </div>
-                  <span
-                    className="kerteriz-freq-badge"
-                    style={{ backgroundColor: road.visual.color }}
-                  >
-                    {road.visual.color}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section id="gecmis" className="kerteriz-panel">
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              gap: 12,
-              marginBottom: 8,
-            }}
-          >
-            <h2 style={{ margin: 0, fontSize: 18 }}>Oturum Geçmişi & Senkronizasyon</h2>
-            <button
-              type="button"
-              onClick={handleSyncQueue}
-              disabled={isSyncing || localState.syncQueue.length === 0}
-              className="kerteriz-btn kerteriz-btn-primary"
-              style={{
-                opacity: isSyncing || localState.syncQueue.length === 0 ? 0.55 : 1,
-              }}
-            >
-              {isSyncing ? "Senkronize Ediliyor..." : "Kuyruğu Senkronize Et"}
-            </button>
-          </div>
-          <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--text-muted)" }}>
-            Toplam Oturum: {localState.sessions.length} | Bekleyen Sync Kuyruğu:{" "}
-            {localState.syncQueue.length}
-          </p>
-
-          {localState.sessions.length > 0 && (
-            <div style={{ display: "grid", gap: 10 }}>
-              {localState.sessions.map((session, index) => {
-                const isOpen = expandedSessionIds[session.id] ?? false;
-                const isHighlighted = highlightedSessionId === session.id;
-                const displayTitle =
-                  session.title?.trim() || `Yürüyüş ${localState.sessions.length - index}`;
-                const sessionRoads = coloredRoads.filter((r) =>
-                  (session.matchedRoadIds ?? []).includes(r.roadSegmentId)
-                );
-
-                return (
-                  <div
-                    key={`${session.id}_${index}`}
-                    ref={(el) => {
-                      sessionCardRefs.current[session.id] = el;
-                    }}
-                    style={{
-                      borderRadius: 12,
-                      border: isHighlighted
-                        ? "2px solid var(--brand-terracotta)"
-                        : "1px solid var(--border-warm)",
-                      background: "#fbf7f1",
-                      overflow: "hidden",
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        gap: 8,
-                        padding: "10px 12px",
-                      }}
+                  return (
+                    <button
+                      key={session.id}
+                      type="button"
+                      className={`kerteriz-nearby-card ${
+                        isSelected ? "active" : ""
+                      }`}
+                      onClick={() =>
+                        setSelectedHomeRouteId((previous) =>
+                          previous === session.id ? null : session.id
+                        )
+                      }
                     >
+                      <strong>
+                        {session.title?.trim() || "İsimsiz yürüyüş"}
+                      </strong>
+                      <span>
+                        {formatSessionDate(session.startedAt)}
+                      </span>
+                      <span>
+                        {formatSessionDistance(session.distanceMeters)} ·{" "}
+                        {formatShortDuration(session.durationSeconds)}
+                      </span>
+                      <span>
+                        Sana yaklaşık{" "}
+                        {formatSessionDistance(distanceFromUser)} uzaklıkta
+                      </span>
+                      <span className="kerteriz-nearby-action">
+                        {isSelected ? "Rotayı gizle" : "Rotayı haritada göster"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {activePage === "roads" && (
+          <section className="kerteriz-road-page-content">
+            <section className="kerteriz-panel">
+              <div style={{ marginBottom: 12 }}>
+                <h2 style={{ margin: 0, fontSize: 18 }}>
+                  Keşfedilen Yollar
+                </h2>
+                <p
+                  style={{
+                    margin: "4px 0 0",
+                    fontSize: 13,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  Renkler, yolların kaç farklı oturumda geçildiğini gösterir.
+                  Bir yol seçerek haritada konumunu inceleyebilirsin.
+                </p>
+              </div>
+
+              {coloredRoads.length === 0 ? (
+                <p style={{ margin: 0, color: "var(--text-muted)" }}>
+                  Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum
+                  başlatıp GPS ile yürüyüş kaydedebilirsin.
+                </p>
+              ) : (
+                <div className="kerteriz-road-grid">
+                  {coloredRoads.map((road) => {
+                    const isSelected = selectedRoadId === road.roadSegmentId;
+
+                    return (
                       <button
+                        key={road.roadSegmentId}
                         type="button"
                         onClick={() =>
-                          setExpandedSessionIds((prev) => ({ ...prev, [session.id]: !isOpen }))
+                          setSelectedRoadId((previous) =>
+                            previous === road.roadSegmentId
+                              ? null
+                              : road.roadSegmentId
+                          )
                         }
-                        style={{
-                          flex: 1,
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          background: "transparent",
-                          border: "none",
-                          cursor: "pointer",
-                          textAlign: "left",
-                          padding: 0,
-                          color: "inherit",
-                        }}
+                        className={`kerteriz-road-chip ${
+                          isSelected ? "active" : ""
+                        }`}
                       >
-                        <div>
-                          <strong>{displayTitle}</strong>
-                          <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                            {session.distanceMeters.toFixed(0)} m,{" "}
-                            {formatDuration(session.durationSeconds)} ·{" "}
-                            {session.synced ? "SYNCED" : "QUEUED"}
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 8,
+                            textAlign: "left",
+                          }}
+                        >
+                          <img
+                            src="/illustrations/icon-signpost.png"
+                            alt=""
+                            className="kerteriz-badge-img"
+                          />
+                          <div>
+                            <div style={{ fontWeight: 700, fontSize: 14 }}>
+                              {road.roadName ?? road.roadSegmentId}
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 12,
+                                color: "var(--text-muted)",
+                              }}
+                            >
+                              {road.sessionCount} oturum
+                            </div>
                           </div>
                         </div>
-                        <span style={{ fontSize: 12, fontWeight: 600 }}>
-                          {isOpen ? "Kapat ↓" : "Aç ↑"}
+                        <span
+                          className="kerteriz-freq-badge"
+                          style={{ backgroundColor: road.visual.color }}
+                        >
+                          {road.visual.color}
                         </span>
                       </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
-                      <button
-                        type="button"
-                        onClick={() => handleRenameSession(session.id)}
-                        className="kerteriz-btn"
-                        style={{ padding: "6px 10px", fontSize: 12 }}
-                      >
-                        Adını Değiştir
-                      </button>
-                    </div>
+            {selectedRoadDetail && (
+              <section
+                className="kerteriz-panel"
+                style={{
+                  borderLeft: `6px solid ${selectedRoadDetail.visual.color}`,
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: 12,
+                    marginBottom: 10,
+                  }}
+                >
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: 18 }}>
+                      Yol Geçiş Geçmişi:{" "}
+                      {selectedRoadDetail.road.roadName ??
+                        selectedRoadDetail.road.roadSegmentId}
+                    </h2>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontSize: 13,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      Durum:{" "}
+                      <strong style={{ color: selectedRoadDetail.visual.color }}>
+                        {selectedRoadDetail.visual.colorName} (
+                        {selectedRoadDetail.visual.color})
+                      </strong>{" "}
+                      — Toplam {selectedRoadDetail.road.sessionCount} oturum
+                    </p>
+                  </div>
 
-                    {isOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRoadId(null)}
+                    className="kerteriz-btn"
+                  >
+                    Kapat
+                  </button>
+                </div>
+
+                {selectedRoadDetail.passingSessions.length === 0 ? (
+                  <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+                    Bu yola ait oturum zaman kaydı bulunamadı.
+                  </p>
+                ) : (
+                  <ul
+                    style={{
+                      margin: 0,
+                      paddingLeft: 18,
+                      display: "grid",
+                      gap: 6,
+                      fontSize: 14,
+                    }}
+                  >
+                    {selectedRoadDetail.passingSessions.map((sess) => (
+                      <li key={sess.id}>
+                        <strong>
+                          {formatSessionDate(sess.startedAt)} ·{" "}
+                          {formatSessionTime(sess.startedAt)}
+                          {sess.endedAt
+                            ? `–${formatSessionTime(sess.endedAt)}`
+                            : ""}
+                        </strong>
+                        {" · "}
+                        {formatSessionDistance(sess.distanceMeters)}
+                        {" · "}
+                        {formatShortDuration(sess.durationSeconds)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+          </section>
+        )}
+
+        {activePage === "history" && (
+          <section className="kerteriz-history-page-content">
+            <section className="kerteriz-panel">
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: 12,
+                  flexWrap: "wrap",
+                  marginBottom: 8,
+                }}
+              >
+                <h2 style={{ margin: 0, fontSize: 18 }}>
+                  Oturum Geçmişi
+                </h2>
+                <button
+                  type="button"
+                  onClick={handleSyncQueue}
+                  disabled={isSyncing || localState.syncQueue.length === 0}
+                  className="kerteriz-btn kerteriz-btn-primary"
+                  style={{
+                    opacity:
+                      isSyncing || localState.syncQueue.length === 0 ? 0.55 : 1,
+                  }}
+                >
+                  {isSyncing ? "Senkronize Ediliyor..." : "Kuyruğu Senkronize Et"}
+                </button>
+              </div>
+
+              <p
+                style={{
+                  margin: "0 0 12px",
+                  fontSize: 13,
+                  color: "var(--text-muted)",
+                }}
+              >
+                Toplam Oturum: {localState.sessions.length} | Bekleyen Sync
+                Kuyruğu: {localState.syncQueue.length}
+              </p>
+
+              {localState.sessions.length === 0 ? (
+                <p style={{ margin: 0, color: "var(--text-muted)" }}>
+                  Henüz kayıtlı yürüyüş bulunmuyor.
+                </p>
+              ) : (
+                <div style={{ display: "grid", gap: 10 }}>
+                  {localState.sessions.map((session, index) => {
+                    const isOpen = expandedSessionIds[session.id] ?? false;
+                    const isHighlighted =
+                      highlightedSessionId === session.id ||
+                      selectedHistorySessionId === session.id;
+
+                    const displayTitle =
+                      session.title?.trim() ||
+                      `Yürüyüş ${localState.sessions.length - index}`;
+
+                    const sessionRoads = coloredRoads.filter((road) =>
+                      (session.matchedRoadIds ?? []).includes(
+                        road.roadSegmentId
+                      )
+                    );
+
+                    return (
                       <div
-                        style={{
-                          padding: "0 12px 12px",
-                          borderTop: "1px solid var(--border-warm)",
+                        key={`${session.id}_${index}`}
+                        ref={(el) => {
+                          sessionCardRefs.current[session.id] = el;
                         }}
+                        className={`kerteriz-history-card ${
+                          isHighlighted ? "active" : ""
+                        }`}
                       >
-                        {sessionRoads.length === 0 ? (
-                          <p
-                            style={{
-                              margin: "10px 0 0",
-                              fontSize: 13,
-                              color: "var(--text-muted)",
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 8,
+                            padding: "10px 12px",
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedHistorySessionId(session.id);
+                              setHighlightedSessionId(session.id);
+                              setExpandedSessionIds((previous) => ({
+                                ...previous,
+                                [session.id]: !isOpen,
+                              }));
                             }}
-                          >
-                            Bu oturuma bağlı yol kaydı bulunamadı.
-                          </p>
-                        ) : (
-                          <ul
                             style={{
-                              listStyle: "none",
+                              flex: 1,
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              background: "transparent",
+                              border: "none",
+                              cursor: "pointer",
+                              textAlign: "left",
                               padding: 0,
-                              margin: "10px 0 0",
-                              display: "grid",
-                              gap: 6,
+                              color: "inherit",
                             }}
                           >
-                            {sessionRoads.map((road) => (
-                              <li
-                                key={road.roadSegmentId}
+                            <div>
+                              <strong>{displayTitle}</strong>
+                              <div
                                 style={{
-                                  display: "flex",
-                                  justifyContent: "space-between",
-                                  padding: "8px 10px",
-                                  borderRadius: 8,
-                                  background: "var(--bg-surface)",
-                                  borderLeft: `5px solid ${road.visual.color}`,
-                                  fontSize: 13,
+                                  fontSize: 12,
+                                  color: "var(--text-muted)",
+                                  marginTop: 6,
+                                  display: "grid",
+                                  gap: 4,
                                 }}
                               >
-                                <span>{road.roadName ?? road.roadSegmentId}</span>
-                                <span style={{ fontWeight: 700, color: road.visual.color }}>
-                                  {road.sessionCount} oturum
-                                </span>
-                              </li>
-                            ))}
-                          </ul>
+                                <div>
+                                  <strong>Mesafe:</strong>{" "}
+                                  {formatSessionDistance(session.distanceMeters)} (GPS tahmini)
+                                </div>
+
+                                <div>
+                                  <strong>Başlangıç:</strong>{" "}
+                                  {formatSessionDate(session.startedAt)} ·{" "}
+                                  {formatSessionTime(session.startedAt)}
+                                </div>
+
+                                <div>
+                                  <strong>Bitiş:</strong>{" "}
+                                  {session.endedAt ? formatSessionTime(session.endedAt) : "-"}
+                                </div>
+
+                                <div>
+                                  <strong>Aktif yürüyüş süresi:</strong>{" "}
+                                  {formatReadableDuration(session.durationSeconds)}
+                                </div>
+
+                                <div>
+                                  {session.synced ? "Senkronize edildi" : "Senkronizasyon bekliyor"}
+                                </div>
+                              </div>
+                            </div>
+                            <span style={{ fontSize: 12, fontWeight: 600 }}>
+                              {isOpen ? "Kapat ↓" : "Aç ↑"}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRenameSession(session.id)}
+                            className="kerteriz-btn"
+                            style={{ padding: "6px 10px", fontSize: 12 }}
+                          >
+                            Adını Değiştir
+                          </button>
+                        </div>
+
+                        {isOpen && (
+                          <div
+                            style={{
+                              padding: "0 12px 12px",
+                              borderTop: "1px solid var(--border-warm)",
+                            }}
+                          >
+                            {sessionRoads.length === 0 ? (
+                              <p
+                                style={{
+                                  margin: "10px 0 0",
+                                  fontSize: 13,
+                                  color: "var(--text-muted)",
+                                }}
+                              >
+                                Bu oturuma bağlı yol kaydı bulunamadı.
+                              </p>
+                            ) : (
+                              <ul
+                                style={{
+                                  listStyle: "none",
+                                  padding: 0,
+                                  margin: "10px 0 0",
+                                  display: "grid",
+                                  gap: 6,
+                                }}
+                              >
+                                {sessionRoads.map((road) => (
+                                  <li
+                                    key={road.roadSegmentId}
+                                    style={{
+                                      display: "flex",
+                                      justifyContent: "space-between",
+                                      padding: "8px 10px",
+                                      borderRadius: 8,
+                                      background: "var(--bg-surface)",
+                                      borderLeft: `5px solid ${road.visual.color}`,
+                                      fontSize: 13,
+                                    }}
+                                  >
+                                    <span>
+                                      {road.roadName ?? road.roadSegmentId}
+                                    </span>
+                                    <span
+                                      style={{
+                                        fontWeight: 700,
+                                        color: road.visual.color,
+                                      }}
+                                    >
+                                      {road.sessionCount} oturum
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </section>
+        )}
+      </div>
+{activePage === "profile" && (
+  <section className="kerteriz-profile-page">
+    <section className="kerteriz-panel">
+      <div className="kerteriz-profile-header">
+        <img
+          src={AVATAR_MAP[selectedAvatar]}
+          alt="Profil avatarı"
+          className="kerteriz-profile-avatar"
+        />
+
+        <div>
+          <h2>{userSession.username}</h2>
+          <p>Kerteriz gezgini</p>
+        </div>
+      </div>
+    </section>
+
+    <section className="kerteriz-profile-stats">
+      <div className="kerteriz-panel">
+        <span>Toplam Yürüyüş</span>
+        <strong>{localState.sessions.length}</strong>
       </div>
 
-      {typeof document !== "undefined" && createPortal(scrollButtons, document.body)}
+      <div className="kerteriz-panel">
+        <span>Toplam Mesafe</span>
+        <strong>
+          {formatSessionDistance(
+            localState.sessions.reduce(
+              (total, session) => total + session.distanceMeters,
+              0
+            )
+          )}
+        </strong>
+      </div>
+
+      <div className="kerteriz-panel">
+        <span>Toplam Süre</span>
+        <strong>
+          {formatDuration(
+            localState.sessions.reduce(
+              (total, session) => total + session.durationSeconds,
+              0
+            )
+          )}
+        </strong>
+      </div>
+
+      <div className="kerteriz-panel">
+        <span>Keşfedilen Yol</span>
+        <strong>{coloredRoads.length}</strong>
+      </div>
+    </section>
+    <section className="kerteriz-panel">
+      <TurkeyDiscoveryMap
+        sessions={localState.sessions}
+        pointsBySessionId={localState.pointsBySessionId}
+      />
+    </section>
+
+    <section className="kerteriz-panel">
+      <h3>Gezgin Bilgileri</h3>
+      <p>Kullanıcı adı: @{userSession.username}</p>
+      <p>Seçili karakter: {selectedAvatar.replace("_", " ")}</p>
+      <button
+        type="button"
+        className="kerteriz-btn"
+        onClick={handleLogout}
+      >
+        Çıkış Yap
+      </button>
+    </section>
+  </section>
+)}
+      {typeof document !== "undefined" &&
+        createPortal(scrollButtons, document.body)}
     </main>
   );
 }
