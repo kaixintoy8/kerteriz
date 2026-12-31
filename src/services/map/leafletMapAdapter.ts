@@ -235,6 +235,25 @@ public renderRoadGeometries(
     }
   }
 
+  
+  public focusRoutePoints(points: GpsPoint[]): void {
+    const valid = points.filter(
+      (p) => typeof p.latitude === "number" && typeof p.longitude === "number"
+    );
+    if (valid.length === 0) return;
+    this.map.invalidateSize({ animate: false });
+    if (valid.length === 1) {
+      this.map.setView([valid[0].latitude, valid[0].longitude], Math.max(this.map.getZoom(), 16), {
+        animate: false,
+      });
+      return;
+    }
+    const bounds = L.latLngBounds(valid.map((p) => [p.latitude, p.longitude] as [number, number]));
+    if (bounds.isValid()) {
+      this.map.fitBounds(bounds, { padding: [36, 36], maxZoom: 17, animate: false });
+    }
+  }
+
   public destroy(): void {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;

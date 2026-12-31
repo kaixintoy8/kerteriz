@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { GpsPoint, RoadSegmentVisit, WalkingSession } from "./domain/models/walkingModel";
 import { calculateTotalWalkingDistanceMeters, filterGpsPoints } from "./domain/rules/gpsRules";
@@ -61,6 +61,22 @@ interface BackendSessionsResponse {
   pointsBySessionId?: Record<string, GpsPoint[]>;
 }
 
+function getValidRoadName(roadName?: string): string | undefined {
+  const name = roadName?.normalize("NFC").trim().replace(/\s+/g, " ");
+  if (!name) return undefined;
+  if (/^(gps|osm|legacy)\s*:/i.test(name)) return undefined;
+  return name;
+}
+
+function isUnnamedRoad(roadName?: string): boolean {
+  const normalizedName = getValidRoadName(roadName)?.toLocaleLowerCase("tr-TR");
+  return !normalizedName || normalizedName.startsWith("isimsiz") || normalizedName.startsWith("road_");
+}
+
+function getRoadDisplayName(roadName?: string): string {
+  return getValidRoadName(roadName) ?? "İsimsiz yol";
+}
+
 const AVATAR_MAP: Record<AvatarKey, string> = {
   woman_1: "/illustrations/woman_explorer_1.png",
   woman_2: "/illustrations/woman_explorer_2.png",
@@ -85,22 +101,6 @@ function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(safeSeconds / 60);
   const secs = safeSeconds % 60;
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-}
-
-function formatReadableDuration(totalSeconds: number): string {
-  const safeSeconds = Math.max(0, Math.floor(totalSeconds));
-
-  const hours = Math.floor(safeSeconds / 3600);
-  const minutes = Math.floor((safeSeconds % 3600) / 60);
-  const seconds = safeSeconds % 60;
-
-  const parts: string[] = [];
-
-  if (hours > 0) parts.push(`${hours} sa`);
-  if (minutes > 0) parts.push(`${minutes} dk`);
-  if (seconds > 0 || parts.length === 0) parts.push(`${seconds} sn`);
-
-  return parts.join(" ");
 }
 
 function formatSessionDate(isoString?: string): string {
@@ -161,6 +161,8 @@ function calculateDistanceBetweenCoordinates(
 export function App() {
   const [selectedAvatar, setSelectedAvatar] = useState<AvatarKey>(() => loadStoredAvatar());
   const [selectedRoadId, setSelectedRoadId] = useState<string | null>(null);
+  const [roadSubTab, setRoadSubTab] = useState<"named" | "unnamed">("named");
+  const [showUnnamedRoads, setShowUnnamedRoads] = useState(false);
   const [activePage, setActivePage] = useState<AppPage>("home");
   const [selectedHomeRouteId, setSelectedHomeRouteId] = useState<string | null>(null);
   const [selectedHistorySessionId, setSelectedHistorySessionId] = useState<string | null>(null);
@@ -206,6 +208,50 @@ export function App() {
     }, 2800);
     return () => window.clearTimeout(timer);
   }, [highlightedSessionId]);
+
+  function handleDeleteSession(sessionId: string) {
+    const target = localState.sessions.find((s) => s.id === sessionId);
+    const label = target?.title?.trim() || sessionId;
+    if (!window.confirm(`"${label}" rotas? ve kay?tl? noktalar? silinsin mi?`)) return;
+
+    setLocalState((prev) => {
+      const nextPointsBySessionId = { ...prev.pointsBySessionId };
+      delete nextPointsBySessionId[sessionId];
+
+      const nextSessions = prev.sessions.filter((s) => s.id !== sessionId);
+      const nextSyncQueue = prev.syncQueue.filter((item) => item.entityId !== sessionId);
+
+      const remainingCounts = new Map<string, number>();
+      for (const s of nextSessions) {
+        for (const roadId of new Set(s.matchedRoadIds ?? [])) {
+          remainingCounts.set(roadId, (remainingCounts.get(roadId) ?? 0) + 1);
+        }
+      }
+
+      const nextRoadVisits = prev.roadVisits
+        .map((road) => ({ ...road, sessionCount: remainingCounts.get(road.roadSegmentId) ?? 0 }))
+        .filter((road) => road.sessionCount > 0);
+
+      return {
+        ...prev,
+        sessions: nextSessions,
+        pointsBySessionId: nextPointsBySessionId,
+        syncQueue: nextSyncQueue,
+        roadVisits: nextRoadVisits,
+      };
+    });
+
+    setExpandedSessionIds((prev) => {
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+
+    if (highlightedSessionId === sessionId) {
+      setHighlightedSessionId(null);
+    }
+    setStatusMessage(`"${label}" rotas? silindi.`);
+  }
 
   async function handleRenameSession(sessionId: string) {
   const target = localState.sessions.find((s) => s.id === sessionId);
@@ -266,11 +312,74 @@ export function App() {
   }
 }
 
+  
+  function focusSessionOnMap(sessionId: string) {
+    const pts = localState.pointsBySessionId[sessionId] ?? [];
+    if (pts.length > 0) {
+      mapAdapterRef.current?.focusRoutePoints(pts);
+      return;
+    }
+    const sess = localState.sessions.find((s) => s.id === sessionId);
+    const roadId = sess?.matchedRoadIds?.[0];
+    if (!roadId) return;
+    const geom = roadGeometries.find((g) => g.roadSegmentId === roadId);
+    if (!geom) return;
+    const coords =
+      geom.geometry.type === "LineString"
+        ? geom.geometry.coordinates
+        : geom.geometry.coordinates.flat();
+    const fallbackPts: GpsPoint[] = coords
+      .filter((c) => Array.isArray(c) && c.length >= 2)
+      .map((c, i) => ({
+        id: `${roadId}_${i}`,
+        sessionId,
+        latitude: Number(c[1]),
+        longitude: Number(c[0]),
+        timestamp: new Date().toISOString(),
+        accuracyMeters: 10,
+      }));
+    if (fallbackPts.length > 0) {
+      mapAdapterRef.current?.focusRoutePoints(fallbackPts);
+    }
+  }
+
+  function focusRoadOnMap(roadSegmentId: string) {
+    const matchingSession = localState.sessions.find((session) =>
+      (session.matchedRoadIds ?? []).includes(roadSegmentId)
+    );
+    const sessionPoints = matchingSession
+      ? localState.pointsBySessionId[matchingSession.id] ?? []
+      : [];
+    if (sessionPoints.length > 0 && matchingSession) {
+      focusSessionOnMap(matchingSession.id);
+      return;
+    }
+
+    const geometry = roadGeometries.find((road) => road.roadSegmentId === roadSegmentId);
+    if (!geometry) return;
+    const coordinates =
+      geometry.geometry.type === "LineString"
+        ? geometry.geometry.coordinates
+        : geometry.geometry.coordinates.flat();
+    const points: GpsPoint[] = coordinates
+      .filter((coordinate) => Array.isArray(coordinate) && coordinate.length >= 2)
+      .map((coordinate, index) => ({
+        id: `${roadSegmentId}_${index}`,
+        sessionId: matchingSession?.id ?? `road-${roadSegmentId}`,
+        latitude: Number(coordinate[1]),
+        longitude: Number(coordinate[0]),
+        timestamp: new Date().toISOString(),
+        accuracyMeters: 10,
+      }));
+    mapAdapterRef.current?.focusRoutePoints(points);
+  }
+
   function handleSelectSessionFromMap(sessionId: string) {
     setActivePage("history");
     setSelectedHistorySessionId(sessionId);
     setExpandedSessionIds((prev) => ({ ...prev, [sessionId]: true }));
     setHighlightedSessionId(sessionId);
+    focusSessionOnMap(sessionId);
   }
 
   useEffect(() => {
@@ -677,11 +786,65 @@ useEffect(() => {
 }, [currentLocation, localState.sessions, localState.pointsBySessionId]);
 
   const coloredRoads: ColoredRoadSegment[] = useMemo(() => {
+    const geometryNamesById = new Map(
+      roadGeometries.map((road) => [road.roadSegmentId, road.roadName])
+    );
+
     return localState.roadVisits.map((visit: RoadSegmentVisit) => ({
       ...visit,
+      roadName: getValidRoadName(
+        getValidRoadName(visit.roadName) ??
+        getValidRoadName(geometryNamesById.get(visit.roadSegmentId))
+      ),
       visual: getRoadVisualState(visit.sessionCount),
     }));
-  }, [localState.roadVisits]);
+  }, [localState.roadVisits, roadGeometries]);
+
+  const { namedRoads, unnamedRoads } = useMemo(() => {
+    const namedMap = new Map<string, {
+      roadSegmentId: string;
+      roadSegmentIds: string[];
+      roadName: string;
+      sessionCount: number;
+      visual: ColoredRoadSegment["visual"];
+    }>();
+    const unnamed: ColoredRoadSegment[] = [];
+
+    for (const road of coloredRoads) {
+      const name = getValidRoadName(road.roadName);
+      if (!name || isUnnamedRoad(name)) {
+        unnamed.push(road);
+        continue;
+      }
+      const key = name.toLocaleLowerCase("tr-TR");
+      const existing = namedMap.get(key);
+      if (!existing) {
+        namedMap.set(key, {
+          roadSegmentId: road.roadSegmentId,
+          roadSegmentIds: [road.roadSegmentId],
+          roadName: name,
+          sessionCount: road.sessionCount,
+          visual: road.visual,
+        });
+      } else {
+        existing.roadSegmentIds.push(road.roadSegmentId);
+        if (road.sessionCount > existing.sessionCount) {
+          existing.sessionCount = road.sessionCount;
+          existing.roadSegmentId = road.roadSegmentId;
+          existing.visual = road.visual;
+        }
+      }
+    }
+
+    const named = Array.from(namedMap.values()).map((road) => {
+      const matchedSessions = localState.sessions.filter((session) =>
+        (session.matchedRoadIds ?? []).some((id) => road.roadSegmentIds.includes(id))
+      );
+      const sessionCount = Math.max(matchedSessions.length, road.sessionCount);
+      return { ...road, sessionCount, visual: getRoadVisualState(sessionCount) };
+    }).sort((a, b) => b.sessionCount - a.sessionCount);
+    return { namedRoads: named, unnamedRoads: unnamed };
+  }, [coloredRoads, localState.sessions]);
 
   const selectedRoadDetail = useMemo(() => {
     if (!selectedRoadId) return null;
@@ -711,8 +874,15 @@ useEffect(() => {
       const sessionCount = roadCountById.get(road.roadSegmentId) ?? 1;
       const visualState = getRoadVisualState(sessionCount);
 
+      const visitName = localState.roadVisits.find(
+        (visit) => visit.roadSegmentId === road.roadSegmentId
+      )?.roadName;
+
       return {
         ...road,
+        roadName: getRoadDisplayName(
+          getValidRoadName(road.roadName) ?? getValidRoadName(visitName)
+        ),
         sessionCount,
         color: visualState.color,
       };
@@ -1056,9 +1226,9 @@ useEffect(() => {
             alt="Seçili gezgin avatarı"
             className="kerteriz-brand-avatar"
           />
-          <div className="kerteriz-brand-text">
-            <h1 className="kerteriz-brand-title">Kerteriz</h1>
-            <p className="kerteriz-brand-subtitle">Yürüyüş ve Keşif Haritası</p>
+          <div className="kerteriz-brand-copy">
+            <h1>Kerteriz</h1>
+            <p>Yürüyüş ve Keşif Haritası</p>
           </div>
         </div>
 
@@ -1409,85 +1579,148 @@ useEffect(() => {
 
         {activePage === "roads" && (
           <section className="kerteriz-road-page-content">
-            <section className="kerteriz-panel">
-              <div style={{ marginBottom: 12 }}>
-                <h2 style={{ margin: 0, fontSize: 18 }}>
-                  Keşfedilen Yollar
-                </h2>
-                <p
-                  style={{
-                    margin: "4px 0 0",
-                    fontSize: 13,
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  Renkler, yolların kaç farklı oturumda geçildiğini gösterir.
-                  Bir yol seçerek haritada konumunu inceleyebilirsin.
-                </p>
+            <section className="kerteriz-panel kerteriz-roads-section" id="yollar">
+              <div className="kerteriz-roads-heading">
+                <div>
+                  <h2 style={{ margin: 0, fontSize: 18 }}>Keşfedilen Yollar</h2>
+                  <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--text-muted)" }}>
+                    Renkler, yolların kaç oturumda geçildiğini gösterir.
+                  </p>
+                </div>
+                <div className="kerteriz-road-tabs" role="tablist" aria-label="Yol türü">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={roadSubTab === "named"}
+                    className={`kerteriz-road-tab ${roadSubTab === "named" ? "active" : ""}`}
+                    onClick={() => setRoadSubTab("named")}
+                  >
+                    İsimli Yollar ({namedRoads.length})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={roadSubTab === "unnamed"}
+                    className={`kerteriz-road-tab ${roadSubTab === "unnamed" ? "active" : ""}`}
+                    onClick={() => setRoadSubTab("unnamed")}
+                  >
+                    İsimsiz Yollar ({unnamedRoads.length})
+                  </button>
+                </div>
               </div>
 
-              {coloredRoads.length === 0 ? (
-                <p style={{ margin: 0, color: "var(--text-muted)" }}>
-                  Henüz tamamlanmış oturumlarda kaydedilmiş yol yok. Oturum
-                  başlatıp GPS ile yürüyüş kaydedebilirsin.
-                </p>
-              ) : (
-                <div className="kerteriz-road-grid">
-                  {coloredRoads.map((road) => {
-                    const isSelected = selectedRoadId === road.roadSegmentId;
-
-                    return (
+              {roadSubTab === "named" ? (
+                namedRoads.length === 0 ? (
+                  <p style={{ margin: 0, color: "var(--text-muted)" }}>Henüz isimli yol kaydı yok.</p>
+                ) : (
+                  <div className="kerteriz-road-grid kerteriz-roads-list-scroll">
+                    {namedRoads.map((road) => (
                       <button
                         key={road.roadSegmentId}
                         type="button"
-                        onClick={() =>
-                          setSelectedRoadId((previous) =>
-                            previous === road.roadSegmentId
-                              ? null
-                              : road.roadSegmentId
-                          )
-                        }
-                        className={`kerteriz-road-chip ${
-                          isSelected ? "active" : ""
-                        }`}
+                        onClick={() => {
+                          setSelectedRoadId(road.roadSegmentId);
+                          focusRoadOnMap(road.roadSegmentId);
+                        }}
+                        className={`kerteriz-road-chip ${selectedRoadId === road.roadSegmentId ? "active" : ""}`}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            alignItems: "center",
-                            gap: 8,
-                            textAlign: "left",
-                          }}
-                        >
+                        <div className="kerteriz-road-chip-main">
                           <img
                             src="/illustrations/icon-signpost.png"
                             alt=""
                             className="kerteriz-badge-img"
                           />
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: 14 }}>
-                              {road.roadName ?? road.roadSegmentId}
-                            </div>
-                            <div
-                              style={{
-                                fontSize: 12,
-                                color: "var(--text-muted)",
-                              }}
-                            >
-                              {road.sessionCount} oturum
-                            </div>
+                          <div className="kerteriz-road-chip-copy">
+                            <strong>{road.roadName}</strong>
+                            <span>{road.sessionCount} oturum</span>
                           </div>
                         </div>
                         <span
                           className="kerteriz-freq-badge"
                           style={{ backgroundColor: road.visual.color }}
+                          title={`${road.visual.colorName} · ${road.sessionCount} oturum`}
                         >
-                          {road.visual.color}
+                          {road.visual.colorName} · {road.sessionCount}
                         </span>
                       </button>
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
+                )
+              ) : (
+                <section className="kerteriz-unnamed-summary" aria-label="İsimsiz yol özeti">
+                  <div className="kerteriz-unnamed-summary-row">
+                    <div>
+                      <strong>{unnamedRoads.length} isimsiz yol kaydı</strong>
+                      <p>
+                        {unnamedRoads.reduce((total, road) => total + road.sessionCount, 0)} toplam yol geçişi
+                      </p>
+                    </div>
+                    <div className="kerteriz-unnamed-actions">
+                      <button
+                        type="button"
+                        className="kerteriz-btn"
+                        aria-expanded={showUnnamedRoads}
+                        aria-controls="kerteriz-unnamed-list"
+                        onClick={() => setShowUnnamedRoads((visible) => !visible)}
+                      >
+                        {showUnnamedRoads ? "Listeyi Gizle" : "Listeyi Göster"}
+                      </button>
+                      <button
+                        type="button"
+                        className="kerteriz-btn"
+                        disabled={unnamedRoads.length === 0}
+                        onClick={() => {
+                          const json = JSON.stringify(
+                            unnamedRoads.map(({ roadSegmentId, roadName, sessionCount }) => ({
+                              roadSegmentId,
+                              roadName: roadName ?? null,
+                              sessionCount,
+                            })),
+                            null,
+                            2
+                          );
+                          const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+                          const link = document.createElement("a");
+                          link.href = url;
+                          link.download = "isimsiz-yollar.json";
+                          link.click();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 0);
+                        }}
+                      >
+                        JSON İndir
+                      </button>
+                    </div>
+                  </div>
+                  {showUnnamedRoads && (
+                    <div
+                      id="kerteriz-unnamed-list"
+                      className="kerteriz-road-grid kerteriz-roads-list-scroll"
+                    >
+                      {unnamedRoads.map((road) => (
+                        <button
+                          key={road.roadSegmentId}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRoadId(road.roadSegmentId);
+                            focusRoadOnMap(road.roadSegmentId);
+                          }}
+                          className={`kerteriz-road-chip ${selectedRoadId === road.roadSegmentId ? "active" : ""}`}
+                        >
+                          <div className="kerteriz-road-chip-main">
+                            <span className="kerteriz-road-dot" style={{ backgroundColor: road.visual.color }} />
+                            <div className="kerteriz-road-chip-copy">
+                              <strong>{getRoadDisplayName(road.roadName)}</strong>
+                              <span>{road.sessionCount} oturum</span>
+                            </div>
+                          </div>
+                          <span className="kerteriz-freq-badge" style={{ backgroundColor: road.visual.color }}>
+                            {road.visual.colorName} · {road.sessionCount}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
               )}
             </section>
 
@@ -1510,8 +1743,7 @@ useEffect(() => {
                   <div>
                     <h2 style={{ margin: 0, fontSize: 18 }}>
                       Yol Geçiş Geçmişi:{" "}
-                      {selectedRoadDetail.road.roadName ??
-                        selectedRoadDetail.road.roadSegmentId}
+                      {getRoadDisplayName(selectedRoadDetail.road.roadName)}
                     </h2>
                     <p
                       style={{
@@ -1576,7 +1808,7 @@ useEffect(() => {
 
         {activePage === "history" && (
           <section className="kerteriz-history-page-content">
-            <section className="kerteriz-panel">
+            <section className="kerteriz-panel kerteriz-history-panel">
               <div
                 style={{
                   display: "flex",
@@ -1620,7 +1852,7 @@ useEffect(() => {
                   Henüz kayıtlı yürüyüş bulunmuyor.
                 </p>
               ) : (
-                <div style={{ display: "grid", gap: 10 }}>
+                <div className="kerteriz-history-list" style={{ display: "grid", gap: 10 }}>
                   {localState.sessions.map((session, index) => {
                     const isOpen = expandedSessionIds[session.id] ?? false;
                     const isHighlighted =
@@ -1638,89 +1870,75 @@ useEffect(() => {
                     );
 
                     return (
+                  <div
+                    key={`${session.id}_${index}`}
+                    ref={(el) => {
+                      sessionCardRefs.current[session.id] = el;
+                    }}
+                    style={{
+                      borderRadius: 12,
+                      border: isHighlighted
+                        ? "2px solid var(--brand-terracotta, #D88A38)"
+                        : "1px solid var(--border-warm)",
+                      background: "#fbf7f1",
+                      overflow: "hidden",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedHistorySessionId(session.id);
+                        setHighlightedSessionId(session.id);
+                        setExpandedSessionIds((prev) => ({ ...prev, [session.id]: !isOpen }));
+                        focusSessionOnMap(session.id);
+                      }}
+                      style={{
+                        width: "100%",
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "10px 12px",
+                        background: "transparent",
+                        border: "none",
+                        cursor: "pointer",
+                        textAlign: "left",
+                        color: "inherit",
+                      }}
+                    >
+                      <div>
+                        <strong style={{ fontSize: 14 }}>{displayTitle}</strong>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                          {formatSessionDate(session.startedAt)}
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>
+                        {isOpen ? "Kapat ↑" : "Detay ↓"}
+                      </span>
+                    </button>
+
+                    {isOpen && (
                       <div
-                        key={`${session.id}_${index}`}
-                        ref={(el) => {
-                          sessionCardRefs.current[session.id] = el;
+                        style={{
+                          padding: "10px 12px 12px",
+                          borderTop: "1px solid var(--border-warm)",
+                          background: "var(--bg-surface)",
+                          display: "grid",
+                          gap: 10,
                         }}
-                        className={`kerteriz-history-card ${
-                          isHighlighted ? "active" : ""
-                        }`}
                       >
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            gap: 8,
-                            padding: "10px 12px",
-                          }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedHistorySessionId(session.id);
-                              setHighlightedSessionId(session.id);
-                              setExpandedSessionIds((previous) => ({
-                                ...previous,
-                                [session.id]: !isOpen,
-                              }));
-                            }}
-                            style={{
-                              flex: 1,
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              background: "transparent",
-                              border: "none",
-                              cursor: "pointer",
-                              textAlign: "left",
-                              padding: 0,
-                              color: "inherit",
-                            }}
-                          >
-                            <div>
-                              <strong>{displayTitle}</strong>
-                              <div
-                                style={{
-                                  fontSize: 12,
-                                  color: "var(--text-muted)",
-                                  marginTop: 6,
-                                  display: "grid",
-                                  gap: 4,
-                                }}
-                              >
-                                <div>
-                                  <strong>Mesafe:</strong>{" "}
-                                  {formatSessionDistance(session.distanceMeters)} (GPS tahmini)
-                                </div>
+                        <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                          Başlangıç: {formatSessionTime(session.startedAt)}
+                          {session.endedAt ? ` · Bitiş: ${formatSessionTime(session.endedAt)}` : ""}
+                          {" · "}
+                          {formatSessionDistance(session.distanceMeters)}
+                          {" · "}
+                          {formatDuration(session.durationSeconds)}
+                          {" · "}
+                          {session.synced ? "SYNCED" : "QUEUED"}
+                        </div>
 
-                                <div>
-                                  <strong>Başlangıç:</strong>{" "}
-                                  {formatSessionDate(session.startedAt)} ·{" "}
-                                  {formatSessionTime(session.startedAt)}
-                                </div>
-
-                                <div>
-                                  <strong>Bitiş:</strong>{" "}
-                                  {session.endedAt ? formatSessionTime(session.endedAt) : "-"}
-                                </div>
-
-                                <div>
-                                  <strong>Aktif yürüyüş süresi:</strong>{" "}
-                                  {formatReadableDuration(session.durationSeconds)}
-                                </div>
-
-                                <div>
-                                  {session.synced ? "Senkronize edildi" : "Senkronizasyon bekliyor"}
-                                </div>
-                              </div>
-                            </div>
-                            <span style={{ fontSize: 12, fontWeight: 600 }}>
-                              {isOpen ? "Kapat ↓" : "Aç ↑"}
-                            </span>
-                          </button>
-
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           <button
                             type="button"
                             onClick={() => handleRenameSession(session.id)}
@@ -1729,67 +1947,72 @@ useEffect(() => {
                           >
                             Adını Değiştir
                           </button>
-                        </div>
-
-                        {isOpen && (
-                          <div
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteSession(session.id);
+                            }}
                             style={{
-                              padding: "0 12px 12px",
-                              borderTop: "1px solid var(--border-warm)",
+                              padding: "6px 10px",
+                              backgroundColor: "#FFF5F5",
+                              color: "#E34444",
+                              border: "1px solid #F2C2C2",
+                              borderRadius: 8,
+                              cursor: "pointer",
+                              fontSize: 12,
+                              fontWeight: 600,
                             }}
                           >
-                            {sessionRoads.length === 0 ? (
-                              <p
+                            Sil
+                          </button>
+                        </div>
+
+                        {sessionRoads.length === 0 ? (
+                          <p
+                            style={{
+                              margin: 0,
+                              fontSize: 13,
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            Bu oturuma bağlı yol kaydı bulunamadı.
+                          </p>
+                        ) : (
+                          <ul
+                            style={{
+                              listStyle: "none",
+                              padding: 0,
+                              margin: 0,
+                              display: "grid",
+                              gap: 6,
+                            }}
+                          >
+                            {sessionRoads.map((road) => (
+                              <li
+                                key={road.roadSegmentId}
                                 style={{
-                                  margin: "10px 0 0",
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  padding: "8px 10px",
+                                  borderRadius: 8,
+                                  background: "#fbf7f1",
+                                  borderLeft: `5px solid ${road.visual.color}`,
                                   fontSize: 13,
-                                  color: "var(--text-muted)",
                                 }}
                               >
-                                Bu oturuma bağlı yol kaydı bulunamadı.
-                              </p>
-                            ) : (
-                              <ul
-                                style={{
-                                  listStyle: "none",
-                                  padding: 0,
-                                  margin: "10px 0 0",
-                                  display: "grid",
-                                  gap: 6,
-                                }}
-                              >
-                                {sessionRoads.map((road) => (
-                                  <li
-                                    key={road.roadSegmentId}
-                                    style={{
-                                      display: "flex",
-                                      justifyContent: "space-between",
-                                      padding: "8px 10px",
-                                      borderRadius: 8,
-                                      background: "var(--bg-surface)",
-                                      borderLeft: `5px solid ${road.visual.color}`,
-                                      fontSize: 13,
-                                    }}
-                                  >
-                                    <span>
-                                      {road.roadName ?? road.roadSegmentId}
-                                    </span>
-                                    <span
-                                      style={{
-                                        fontWeight: 700,
-                                        color: road.visual.color,
-                                      }}
-                                    >
-                                      {road.sessionCount} oturum
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
+                                <span>{getRoadDisplayName(road.roadName)}</span>
+                                <span style={{ fontWeight: 700, color: road.visual.color }}>
+                                  {road.sessionCount} oturum
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
                         )}
                       </div>
-                    );
+                    )}
+                  </div>
+                );
                   })}
                 </div>
               )}

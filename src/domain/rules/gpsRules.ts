@@ -1,4 +1,4 @@
-import type { GpsPoint } from "../models/walkingModel";
+﻿import type { GpsPoint } from "../models/walkingModel";
 
 const EARTH_RADIUS_METERS = 6_371_000;
 export const MAX_ACCEPTED_ACCURACY_METERS = 25;
@@ -124,17 +124,45 @@ export function filterGpsPoints(points: GpsPoint[]): GpsPoint[] {
 
 export function calculateTotalWalkingDistanceMeters(points: GpsPoint[]): number {
   const cleanPoints = filterGpsPoints(points);
+
+  if (cleanPoints.length < 2) {
+    return 0;
+  }
+
   let totalMeters = 0;
+  let anchor = cleanPoints[0];
+  let previous = cleanPoints[0];
 
   for (let i = 1; i < cleanPoints.length; i++) {
-    const segmentMeters = calculateDistanceMeters(
-      cleanPoints[i - 1].latitude,
-      cleanPoints[i - 1].longitude,
-      cleanPoints[i].latitude,
-      cleanPoints[i].longitude
+    const current = cleanPoints[i];
+
+    const elapsedSeconds =
+      (Date.parse(current.timestamp) - Date.parse(previous.timestamp)) / 1000;
+
+    // Uzun GPS kesintilerinde aradaki mesafeyi yürünmüş kabul etme.
+    if (
+      elapsedSeconds <= 0 ||
+      elapsedSeconds > 10 ||
+      !isReasonableStep(previous, current)
+    ) {
+      anchor = current;
+      previous = current;
+      continue;
+    }
+
+    previous = current;
+
+    // Küçük adımları silmek yerine hareketi biriktir.
+    const accumulatedMovement = calculateDistanceMeters(
+      anchor.latitude,
+      anchor.longitude,
+      current.latitude,
+      current.longitude
     );
-    if (segmentMeters >= MIN_STEP_METERS) {
-      totalMeters += segmentMeters;
+
+    if (accumulatedMovement >= MIN_STEP_METERS) {
+      totalMeters += accumulatedMovement;
+      anchor = current;
     }
   }
 

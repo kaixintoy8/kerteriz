@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg-canvas: #EFE7DA;
   --bg-surface: #FFFDF9;
   --bg-dark-header: #3B2414;
@@ -35,6 +35,7 @@ body,
 }
 
 .kerteriz-topbar {
+  box-sizing: border-box;
   background: var(--bg-dark-header);
   color: var(--bg-canvas);
   border: 1px solid var(--border-dark);
@@ -52,8 +53,33 @@ body,
 .kerteriz-brand {
   display: flex;
   align-items: center;
-  gap: 15px;
-  overflow: hidden;
+  gap: 10px;
+  min-width: 180px;
+  flex: 0 1 auto;
+  overflow: visible;
+}
+
+.kerteriz-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kerteriz-brand-copy h1 {
+  margin: 0;
+  color: #FFFDF9;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.kerteriz-brand-copy p {
+  margin: 0;
+  color: #EADFD0;
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 
 .kerteriz-logo-frame {
@@ -300,6 +326,7 @@ body,
 .kerteriz-brand-avatar {
   width: 44px;
   height: 44px;
+  box-sizing: border-box;
   flex-shrink: 0;
   border: 2px solid var(--border-warm);
   background: var(--bg-pink-tint);
@@ -356,7 +383,7 @@ body,
 }
 
 .kerteriz-brand h1 {
-  margin-bottom: 4px;
+  margin: 0;
   line-height: 1.1;
 }
 
@@ -378,15 +405,6 @@ body,
     align-items: stretch;
     gap: 10px;
     padding: 12px;
-  }
-
-  .kerteriz-brand {
-    gap: 10px;
-  }
-
-  .kerteriz-brand-avatar {
-    width: 38px;
-    height: 38px;
   }
 
   .kerteriz-logo-img {
@@ -566,13 +584,13 @@ body,
   grid-template-areas:
     "map"
     "roads";
+  align-items: start;
 }
 
 .kerteriz-page-history {
-  grid-template-columns: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
   grid-template-areas:
-    "map"
-    "history";
+    "history map";
 }
 
 .kerteriz-road-page-content {
@@ -661,6 +679,24 @@ body,
       "intro"
       "map"
       "nearby";
+  }
+
+  .kerteriz-page-roads {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "map"
+      "roads";
+  }
+
+  .kerteriz-page-history {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "map"
+      "history";
+  }
+
+  .kerteriz-page-layout .kerteriz-map-area {
+    position: static;
   }
 
   .kerteriz-nearby-grid {
@@ -888,4 +924,256 @@ body,
   .kerteriz-turkey-map {
     border-radius: 10px;
   }
+}
+
+@media (min-width: 901px) {
+  .kerteriz-right-col {
+    position: sticky;
+    top: 16px;
+    align-self: start;
+  }
+}
+
+.kerteriz-history-list {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+/* sticky-map-v3 */
+html, body, #root, .kerteriz-shell, .kerteriz-main-grid {
+  overflow: visible !important;
+}
+@media (min-width: 981px) {
+  .kerteriz-main-grid {
+    align-items: start !important;
+  }
+  .kerteriz-right-col {
+    position: sticky !important;
+    top: 14px !important;
+    align-self: start !important;
+    z-index: 30;
+  }
+}
+
+@media (min-width: 960px) {
+  .kerteriz-page-roads {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-areas: "roads map";
+  }
+}
+
+/* Geçmiş sayfası: harita ve sabit başlık, bağımsız kayan oturum listesi */
+@media (min-width: 901px) {
+  .kerteriz-page-home .kerteriz-map-area,
+  .kerteriz-page-history .kerteriz-map-area {
+    position: sticky;
+    top: 12px;
+    align-self: start;
+    z-index: 20;
+  }
+}
+
+@media (min-width: 960px) {
+  .kerteriz-page-roads .kerteriz-map-area {
+    position: sticky;
+    top: 16px;
+    align-self: start;
+    z-index: 20;
+  }
+}
+
+.kerteriz-history-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.kerteriz-history-list {
+  max-height: min(34vh, 300px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: 6px;
+}
+
+@media (max-width: 600px) {
+  .kerteriz-page-history .kerteriz-map-area {
+    top: 8px;
+  }
+
+  .kerteriz-history-list {
+    max-height: min(26vh, 220px);
+  }
+}
+/* Geçmiş oturum kartları: içerik yüksekliğini koru */
+.kerteriz-history-list {
+  display: grid;
+  grid-auto-rows: max-content;
+  align-content: start;
+  overflow-y: auto;
+}
+
+.kerteriz-history-list > div {
+  min-height: 58px;
+  height: auto;
+  align-self: start;
+}
+/* Keşfedilen yollar paneli */
+.kerteriz-topbar,
+.kerteriz-topbar-banner {
+  position: relative;
+  z-index: 20;
+  width: 100%;
+}
+
+#yollar,
+.kerteriz-roads-section {
+  clear: both;
+  display: block;
+  width: 100%;
+  margin-top: 14px;
+}
+
+.kerteriz-roads-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.kerteriz-road-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kerteriz-road-tab {
+  padding: 7px 12px;
+  border: 1px solid var(--border-warm);
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kerteriz-road-tab.active {
+  border-color: var(--brand-terracotta);
+  background: var(--brand-terracotta);
+  color: #FFFFFF;
+}
+
+.kerteriz-road-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kerteriz-roads-list-scroll {
+  box-sizing: border-box;
+  max-height: 400px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: 6px;
+}
+
+@media (max-width: 720px) {
+  .kerteriz-road-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.kerteriz-road-chip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+}
+
+.kerteriz-road-chip-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kerteriz-road-chip-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kerteriz-road-chip-copy strong,
+.kerteriz-road-chip-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kerteriz-road-chip-copy strong {
+  white-space: nowrap;
+}
+
+.kerteriz-road-chip-copy span {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.kerteriz-road-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.kerteriz-road-chip .kerteriz-freq-badge {
+  display: inline-block;
+  max-width: 44%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  text-align: center;
+}
+
+.kerteriz-unnamed-summary {
+  padding: 12px;
+  border: 1px solid var(--border-warm);
+  border-radius: 12px;
+  background: var(--bg-card-soft);
+}
+
+.kerteriz-unnamed-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.kerteriz-unnamed-summary p {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.kerteriz-unnamed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.kerteriz-unnamed-summary .kerteriz-road-grid {
+  margin-top: 12px;
+}
+
+.kerteriz-unnamed-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
